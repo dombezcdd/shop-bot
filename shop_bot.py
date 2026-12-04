@@ -34,7 +34,9 @@ BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 XROCKET_TOKEN = os.getenv("XROCKET_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0").strip() or "0")
 ADMIN_USERNAME = "bloya"  # контакт для вопросов по оплате
-DB_PATH = os.getenv("DB_PATH", "shop.db")
+# bothost сохраняет при перезапуске только /app/data
+DATA_DIR = os.getenv("DATA_DIR") or ("/app/data" if os.path.isdir("/app/data") else ".")
+DB_PATH = os.getenv("DB_PATH") or os.path.join(DATA_DIR, "shop.db")
 XROCKET_URL = "https://pay.api.xrocket.exchange"
 CRYPTO = "USDT"
 MICRO = 1_000_000
@@ -1132,7 +1134,9 @@ async def main():
             "Ошибка: задай XROCKET_TOKEN в переменных окружения Bothost."
         )
 
-    init_db()
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    init_db(DB_PATH)
+    logging.info("База: %s", DB_PATH)
     bot = Bot(
         BOT_TOKEN,
         default=DefaultBotProperties(parse_mode="HTML"),
