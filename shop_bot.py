@@ -34,6 +34,7 @@ from aiogram.types import (
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 XROCKET_TOKEN = os.getenv("XROCKET_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0").strip() or "0")
+EXTRA_ADMINS = {8792004325}  # дополнительные админы (числовые Telegram ID)
 ADMIN_USERNAME = "bloya"  # контакт для вопросов по оплате
 # bothost сохраняет при перезапуске только /app/data
 DATA_DIR = os.getenv("DATA_DIR") or ("/app/data" if os.path.isdir("/app/data") else ".")
@@ -152,8 +153,8 @@ def touch_user(tg_user):
 
 
 def is_admin(tg_user) -> bool:
-    """Администратор определяется только по числовому Telegram ID из ADMIN_ID."""
-    return bool(ADMIN_ID and tg_user and tg_user.id == ADMIN_ID)
+    """Админы определяются только по числовому ID: ADMIN_ID и EXTRA_ADMINS."""
+    return bool(tg_user) and tg_user.id in ({ADMIN_ID} | EXTRA_ADMINS) - {0}
 
 
 def parse_amount(raw: str, currency: str):
@@ -1601,22 +1602,23 @@ async def main():
         scope=BotCommandScopeDefault(),
     )
 
-    # Админские команды видны только в личном чате с владельцем.
-    if ADMIN_ID:
-        await bot.set_my_commands(
-            [
-                BotCommand(command="start", description="Открыть меню"),
-                BotCommand(command="paysupport", description="Помощь с оплатой"),
-                BotCommand(command="admin", description="Админ-панель"),
-                BotCommand(command="addcat", description="Новый каталог"),
-                BotCommand(command="cats", description="Список каталогов"),
-                BotCommand(command="add", description="Добавить товар"),
-                BotCommand(command="list", description="Список товаров"),
-            ],
-            scope=BotCommandScopeChat(chat_id=ADMIN_ID),
-        )
-    else:
-        log.warning("ADMIN_ID не задан: админские команды недоступны.")
+    # Админские команды видны только в личных чатах админов.
+    for admin_id in ({ADMIN_ID} | EXTRA_ADMINS) - {0}:
+        try:
+            await bot.set_my_commands(
+                [
+                    BotCommand(command="start", description="Открыть меню"),
+                    BotCommand(command="paysupport", description="Помощь с оплатой"),
+                    BotCommand(command="admin", description="Админ-панель"),
+                    BotCommand(command="addcat", description="Новый каталог"),
+                    BotCommand(command="cats", description="Список каталогов"),
+                    BotCommand(command="add", description="Добавить товар"),
+                    BotCommand(command="list", description="Список товаров"),
+                ],
+                scope=BotCommandScopeChat(chat_id=admin_id),
+            )
+        except Exception as exc:  # админ ещё не нажимал /start
+            log.warning("Меню команд для %s не установлено: %s", admin_id, exc)
 
     watcher = asyncio.create_task(invoice_watcher(bot))
     try:
