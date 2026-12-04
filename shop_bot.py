@@ -1113,6 +1113,7 @@ async def admin_help(message: Message):
         "/delcat ID — удалить (товары уйдут в «Разное»)\n\n"
         "<b>Товары</b>\n"
         "/add — добавить товар\n"
+        "/rename ID название — изменить название\n"
         "/preview ID — превью товара\n"
         "/move ID_товара ID_каталога\n"
         "/list — список товаров\n"
@@ -1233,6 +1234,18 @@ async def delete_catalog(message: Message, command: CommandObject):
     db.execute("UPDATE catalogs SET active=0 WHERE id=?", (int(value),))
     db.execute("UPDATE products SET category_id=0 WHERE category_id=?", (int(value),))
     await message.answer("🗑 Каталог удалён, его товары теперь в «Разное».")
+
+
+@admin_router.message(Command("rename"))
+async def rename_product(message: Message, command: CommandObject):
+    parts = (command.args or "").split(maxsplit=1)
+    if len(parts) != 2 or not parts[0].isdecimal():
+        return await message.answer("Пример: /rename 3 Новое название (номера: /list)")
+    changed = db.execute(
+        "UPDATE products SET name=? WHERE id=? AND active=1",
+        (parts[1].strip()[:40], int(parts[0])),
+    ).rowcount
+    await message.answer("✅ Название изменено." if changed else "Товар не найден. /list")
 
 
 @admin_router.message(Command("move"))
