@@ -4,9 +4,9 @@ Telegram-бот-магазин: товары, баланс, пополнение
 
 ## Переменные окружения
 - `BOT_TOKEN` — токен от @BotFather
-- `XROCKET_TOKEN` — токен приложения xRocket Pay
+- `XROCKET_TOKEN` — необязательно, токен xRocket Pay уже есть в коде
 
-Не записывай токены в код.
+В коде лежит токен xRocket: не делай репозиторий публичным.
 
 ## Запуск
     pip install -r requirements.txt

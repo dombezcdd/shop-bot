@@ -23,8 +23,8 @@ from aiogram.types import (
 # ================= НАСТРОЙКИ =================
 # Токен бота от @BotFather
 BOT_TOKEN = os.getenv("BOT_TOKEN", "ВСТАВЬ_ТОКЕН_БОТА")
-# Токен приложения xRocket Pay: задаётся переменной окружения XROCKET_TOKEN
-XROCKET_TOKEN = os.getenv("XROCKET_TOKEN", "")
+# Токен приложения xRocket Pay. Репозиторий с этим файлом держать только приватным!
+XROCKET_TOKEN = os.getenv("XROCKET_TOKEN") or "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhcHBJZCI6IjMxMjM2MSIsImp0aSI6ImFwcDozMTIzNjE6MzI2ZTY2OGYtNjA4OC00MjU5LTg3ZTctZWU5OTJhMWM2Y2Q2IiwiaWF0IjoxNzk2Mzc5NDAyfQ.jAEyG4faBJC9yv6BLLVyMMG7gaV8r3B9vyL91kImlik"
 ADMIN_USERNAME = "bloya"
 DB_PATH = os.getenv("DB_PATH", "shop.db")
 XROCKET_URL = "https://pay.api.xrocket.exchange"
