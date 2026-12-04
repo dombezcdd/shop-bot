@@ -454,6 +454,10 @@ class CatalogForm(StatesGroup):
     preview = State()
 
 
+class EditProduct(StatesGroup):
+    value = State()
+
+
 class Preview(StatesGroup):
     media = State()
 
@@ -1112,6 +1116,7 @@ async def admin_help(message: Message):
         "/catpreview ID — заменить превью\n"
         "/delcat ID — удалить (товары уйдут в «Разное»)\n\n"
         "<b>Товары</b>\n"
+        "/edit — изменить товар: каталог → товар → кнопки\n"
         "/add — добавить товар\n"
         "/rename ID название — изменить название\n"
         "/preview ID — превью товара\n"
@@ -1246,6 +1251,185 @@ async def rename_product(message: Message, command: CommandObject):
         (parts[1].strip()[:40], int(parts[0])),
     ).rowcount
     await message.answer("✅ Название изменено." if changed else "Товар не найден. /list")
+
+
+# --- редактирование товара: каталог -> товар -> действие ---
+
+admin_router.callback_query.filter(lambda callback: is_admin(callback.from_user))
+EDIT_PAGE = 8
+PROMPTS = {
+    "name": "Напиши новое название (до 40 символов).",
+    "description": "Напиши новое описание.",
+    "price_stars": "Новая цена в звёздах (0 — не продавать за звёзды).",
+    "price_usdt": "Новая цена в USDT, например 1.5 (0 — не продавать за крипту).",
+    "stock": "Сколько штук в наличии? (-1 — бесконечно, 0 — нет в наличии)",
+}
+
+
+def edit_catalogs():
+    """(текст, кнопки) выбора каталога. None, если товаров и каталогов нет."""
+    rows = [
+        [(row["name"], f"ec:{row['id']}:0")]
+        for row in db.execute("SELECT * FROM catalogs WHERE active=1 ORDER BY id LIMIT 90")
+    ]
+    if db.execute(f"SELECT 1 FROM products WHERE active=1 AND {NO_CATALOG}").fetchone():
+        rows.append([(OTHER, "ec:0:0")])
+    if not rows:
+        return None
+    return "✏️ Выбери каталог:", inline_kb(*rows)
+
+
+def edit_list(catalog_id: int, page: int):
+    where, args = ("category_id=?", (catalog_id,)) if catalog_id else (NO_CATALOG, ())
+    products = db.execute(
+        f"SELECT * FROM products WHERE active=1 AND {where} ORDER BY id DESC", args
+    ).fetchall()
+    pages = max(1, (len(products) + EDIT_PAGE - 1) // EDIT_PAGE)
+    page %= pages
+    rows = [
+        [(p["name"], f"ep:{p['id']}")]
+        for p in products[page * EDIT_PAGE:(page + 1) * EDIT_PAGE]
+    ]
+    if pages > 1:
+        rows.append([
+            ("◀️", f"ec:{catalog_id}:{(page - 1) % pages}"),
+            (f"{page + 1} / {pages}", "ct:noop"),
+            ("▶️", f"ec:{catalog_id}:{(page + 1) % pages}"),
+        ])
+    rows.append([("⬅️ К каталогам", "el")])
+    text = "✏️ Выбери товар:" if products else "В этом каталоге нет товаров. /add"
+    return text, inline_kb(*rows)
+
+
+def edit_card(product_id: int):
+    p = db.execute("SELECT * FROM products WHERE id=? AND active=1", (product_id,)).fetchone()
+    if not p:
+        return None
+    catalog_id = p["category_id"] if get_catalog(p["category_id"]) else 0
+    stock = "∞" if p["stock"] < 0 else p["stock"]
+    text = (
+        f"✏️ <b>{html.escape(p['name'])}</b>\n\n"
+        f"{html.escape(p['description'][:1500])}\n\n"
+        f"💵 {price_line(p)}\n📦 В наличии: {stock}"
+    )
+    i = p["id"]
+    return text, inline_kb(
+        [("Название", f"ef:{i}:name"), ("Описание", f"ef:{i}:description")],
+        [("Цена ⭐", f"ef:{i}:price_stars"), ("Цена USDT", f"ef:{i}:price_usdt")],
+        [("Количество", f"ef:{i}:stock"), ("Превью", f"ef:{i}:preview")],
+        [("🗑 Удалить", f"ed:{i}")],
+        [("⬅️ Назад", f"ec:{catalog_id}:0")],
+    )
+
+
+async def show_edit(callback: CallbackQuery, view):
+    if not view:
+        return await callback.answer("Уже удалено. Открой /edit заново", show_alert=True)
+    try:
+        await callback.message.edit_text(view[0], reply_markup=view[1])
+    except Exception as exc:
+        if "message is not modified" not in str(exc):
+            await callback.bot.send_message(callback.from_user.id, view[0], reply_markup=view[1])
+    await callback.answer()
+
+
+@admin_router.message(Command("edit"))
+async def edit_start(message: Message, state: FSMContext):
+    await state.clear()
+    view = edit_catalogs()
+    if not view:
+        return await message.answer("Пока нечего менять. /addcat, /add")
+    await message.answer(view[0], reply_markup=view[1])
+
+
+@admin_router.callback_query(F.data == "el")
+async def edit_back(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await show_edit(callback, edit_catalogs())
+
+
+@admin_router.callback_query(F.data.startswith("ec:"))
+async def edit_open_catalog(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    _, catalog_id, page = callback.data.split(":")
+    await show_edit(callback, edit_list(int(catalog_id), int(page)))
+
+
+@admin_router.callback_query(F.data.startswith("ep:"))
+async def edit_open_product(callback: CallbackQuery, state: FSMContext):
+    await state.clear()
+    await show_edit(callback, edit_card(int(callback.data[3:])))
+
+
+@admin_router.callback_query(F.data.startswith("ef:"))
+async def edit_field(callback: CallbackQuery, state: FSMContext):
+    _, product_id, field = callback.data.split(":")
+    if (field != "preview" and field not in PROMPTS) or not edit_card(int(product_id)):
+        return await callback.answer("Открой /edit заново", show_alert=True)
+    await state.clear()
+    if field == "preview":
+        await state.set_state(Preview.media)
+        await state.update_data(table="products", item_id=int(product_id))
+        prompt = "Пришли гиф, фото или видео. Убрать превью: /skip"
+    else:
+        await state.set_state(EditProduct.value)
+        await state.update_data(item_id=int(product_id), field=field)
+        prompt = PROMPTS[field]
+    await callback.bot.send_message(callback.from_user.id, f"{prompt}\nОтмена: /cancel")
+    await callback.answer()
+
+
+@admin_router.message(EditProduct.value, F.text, ~F.text.startswith("/"))
+async def edit_save(message: Message, state: FSMContext):
+    data = await state.get_data()
+    field, product_id, raw = data["field"], data["item_id"], message.text.strip()
+    product = db.execute(
+        "SELECT * FROM products WHERE id=? AND active=1", (product_id,)
+    ).fetchone()
+    if not product or field not in PROMPTS:
+        await state.clear()
+        return await message.answer("Товар уже удалён.")
+    if field in ("name", "description"):
+        value = raw[:40 if field == "name" else 3000]
+        if not value:
+            return await message.answer(PROMPTS[field])
+    elif field == "stock":
+        try:
+            value = int(raw)
+        except ValueError:
+            value = -2
+        if not -1 <= value <= 1_000_000:
+            return await message.answer("Нужно целое число: -1, 0 или больше.")
+    else:
+        currency = "stars" if field == "price_stars" else "usdt"
+        value = 0 if raw == "0" else parse_amount(raw, currency)
+        if value is None:
+            return await message.answer("Неверная цена, напиши ещё раз.")
+        other = product["price_usdt" if currency == "stars" else "price_stars"]
+        if not value and not other:
+            return await message.answer("Должна остаться хотя бы одна цена.")
+    # field проверен по списку PROMPTS выше
+    db.execute(f"UPDATE products SET {field}=? WHERE id=?", (value, product_id))
+    await state.clear()
+    text, keyboard = edit_card(product_id)
+    await message.answer("✅ Сохранено.")
+    await message.answer(text, reply_markup=keyboard)
+
+
+@admin_router.callback_query(F.data.startswith("ed:"))
+async def edit_delete_ask(callback: CallbackQuery):
+    product_id = int(callback.data[3:])
+    if not edit_card(product_id):
+        return await callback.answer("Уже удалено", show_alert=True)
+    await show_edit(callback, ("Точно удалить товар?", inline_kb(
+        [("🗑 Да, удалить", f"ey:{product_id}")], [("⬅️ Нет", f"ep:{product_id}")]
+    )))
+
+
+@admin_router.callback_query(F.data.startswith("ey:"))
+async def edit_delete(callback: CallbackQuery):
+    db.execute("UPDATE products SET active=0 WHERE id=?", (int(callback.data[3:]),))
+    await show_edit(callback, edit_catalogs() or ("🗑 Удалено. Товаров больше нет.", inline_kb()))
 
 
 @admin_router.message(Command("move"))
@@ -1626,6 +1810,7 @@ async def main():
                     BotCommand(command="addcat", description="Новый каталог"),
                     BotCommand(command="cats", description="Список каталогов"),
                     BotCommand(command="add", description="Добавить товар"),
+                    BotCommand(command="edit", description="Изменить товар"),
                     BotCommand(command="list", description="Список товаров"),
                 ],
                 scope=BotCommandScopeChat(chat_id=admin_id),
