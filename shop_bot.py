@@ -23,7 +23,8 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    BotCommand, CallbackQuery, FSInputFile, KeyboardButton, LabeledPrice, Message,
+    BotCommand, CallbackQuery, FSInputFile, InputMediaAnimation, InputMediaPhoto,
+    InputMediaVideo, KeyboardButton, LabeledPrice, Message,
     PreCheckoutQuery, ReplyKeyboardMarkup,
     BotCommandScopeDefault, BotCommandScopeChat,
 )
@@ -117,6 +118,22 @@ def init_db():
         value TEXT NOT NULL
     );
     """)
+
+
+def migrate_db():
+    """Добавляет каталоги и превью в базу, не трогая старые данные."""
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS catalogs(
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL,
+            preview TEXT NOT NULL DEFAULT '',
+            active INTEGER NOT NULL DEFAULT 1)"""
+    )
+    columns = {row[1] for row in db.execute("PRAGMA table_info(products)")}
+    if "category_id" not in columns:
+        db.execute("ALTER TABLE products ADD COLUMN category_id INTEGER NOT NULL DEFAULT 0")
+    if "preview" not in columns:
+        db.execute("ALTER TABLE products ADD COLUMN preview TEXT NOT NULL DEFAULT ''")
 
 
 def touch_user(tg_user):
@@ -422,12 +439,22 @@ def inline_kb(*rows):
 
 
 class AddProduct(StatesGroup):
+    catalog = State()
     name = State()
     description = State()
     price_stars = State()
     price_usdt = State()
     stock = State()
     content = State()
+
+
+class CatalogForm(StatesGroup):
+    name = State()
+    preview = State()
+
+
+class Preview(StatesGroup):
+    media = State()
 
 
 class Banner(StatesGroup):
@@ -472,6 +499,79 @@ async def answer_banner(message: Message, section: str, text: str, reply_markup=
     except Exception:
         log.exception("Не удалось отправить баннер %s", section)
     return await message.answer(text, reply_markup=reply_markup)
+
+
+# -------------------- MEDIA CARDS --------------------
+
+def pick_media(preview: str):
+    """(тип, источник, имя файла) для своего превью или гифки раздела «каталог»."""
+    if not preview:
+        row = db.execute("SELECT value FROM settings WHERE key='banner_catalog'").fetchone()
+        if row:
+            preview = row["value"]
+        else:
+            name = BANNERS["catalog"]
+            path = os.path.join(MEDIA_DIR, name)
+            if name in uploaded:
+                return "animation", uploaded[name], None
+            if os.path.isfile(path):
+                return "animation", FSInputFile(path), name
+            return None
+    kind, _, file_id = preview.partition(":")
+    if kind in ("animation", "photo", "video") and file_id:
+        return kind, file_id, None
+    return None
+
+
+def remember_upload(sent, name):
+    if name and getattr(sent, "animation", None):
+        uploaded[name] = sent.animation.file_id
+
+
+async def send_card(bot: Bot, chat_id: int, media, text: str, keyboard):
+    if media:
+        kind, source, name = media
+        send = {"animation": bot.send_animation, "photo": bot.send_photo,
+                "video": bot.send_video}[kind]
+        try:
+            sent = await send(chat_id, source, caption=text, reply_markup=keyboard)
+            remember_upload(sent, name)
+            return
+        except Exception:
+            log.exception("Не удалось отправить превью")
+    await bot.send_message(chat_id, text, reply_markup=keyboard)
+
+
+async def show_card(callback: CallbackQuery, media, text: str, keyboard):
+    """Меняет текущее сообщение; если нельзя — присылает новое вместо него."""
+    message = callback.message
+    has_media = bool(
+        getattr(message, "animation", None)
+        or getattr(message, "photo", None)
+        or getattr(message, "video", None)
+    )
+    try:
+        if media and has_media:
+            kind, source, name = media
+            wrapper = {"animation": InputMediaAnimation, "photo": InputMediaPhoto,
+                       "video": InputMediaVideo}[kind]
+            sent = await message.edit_media(
+                wrapper(media=source, caption=text), reply_markup=keyboard
+            )
+            remember_upload(sent, name)
+            return
+        if not media and not has_media:
+            await message.edit_text(text, reply_markup=keyboard)
+            return
+    except Exception as exc:
+        if "message is not modified" in str(exc):
+            return
+        log.warning("Не удалось изменить сообщение: %s", exc)
+    await send_card(callback.bot, callback.from_user.id, media, text, keyboard)
+    try:
+        await message.delete()
+    except Exception:
+        pass
 
 
 # -------------------- START / PROFILE --------------------
@@ -557,56 +657,121 @@ async def change_nick(message: Message, command: CommandObject):
 # -------------------- CATALOG / PURCHASES --------------------
 
 PAGE_SIZE = 5  # товаров на одной странице каталога
+OTHER = "📁 Разное"  # товары без каталога
+AVAILABLE = "active=1 AND stock<>0"
+NO_CATALOG = "category_id NOT IN (SELECT id FROM catalogs WHERE active=1)"
 
 
-def catalog_page(page: int):
-    """Клавиатура страницы каталога. None, если товаров нет."""
-    total = db.execute(
-        "SELECT COUNT(*) FROM products WHERE active=1 AND stock<>0"
-    ).fetchone()[0]
-    if not total:
+def products_filter(catalog_id: int):
+    if catalog_id:
+        return f"{AVAILABLE} AND category_id=?", (catalog_id,)
+    return f"{AVAILABLE} AND {NO_CATALOG}", ()
+
+
+def count_products(catalog_id: int) -> int:
+    where, args = products_filter(catalog_id)
+    return db.execute(f"SELECT COUNT(*) FROM products WHERE {where}", args).fetchone()[0]
+
+
+def get_catalog(catalog_id: int):
+    return db.execute(
+        "SELECT * FROM catalogs WHERE id=? AND active=1", (catalog_id,)
+    ).fetchone()
+
+
+def shop_catalogs():
+    """Все каталоги по порядку; «Разное» — только если там есть товары."""
+    items = [
+        (row["id"], row["name"], row["preview"])
+        for row in db.execute("SELECT * FROM catalogs WHERE active=1 ORDER BY id")
+    ]
+    if count_products(0):
+        items.append((0, OTHER, ""))
+    return items
+
+
+def catalog_card(index: int):
+    """(превью, текст, кнопки) одного каталога. None, если витрина пуста."""
+    items = shop_catalogs()
+    if not items:
         return None
-    pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
-    page %= pages  # листание по кругу
+    total = len(items)
+    index %= total  # листание по кругу
+    catalog_id, name, preview = items[index]
+    amount = count_products(catalog_id)
+    rows = [[(f"📂 Открыть ({amount})", f"co:{catalog_id}:0")]]
+    if total > 1:
+        rows.append([
+            ("◀️", f"ct:{(index - 1) % total}"),
+            (f"{index + 1} / {total}", "ct:noop"),
+            ("▶️", f"ct:{(index + 1) % total}"),
+        ])
+    text = f"🛍 <b>{html.escape(name)}</b>\nТоваров: {amount}"
+    return pick_media(preview), text, inline_kb(*rows)
+
+
+def catalog_products(catalog_id: int, page: int):
+    """(превью, текст, кнопки) со списком товаров. None, если каталога нет."""
+    catalog_row = get_catalog(catalog_id) if catalog_id else None
+    if catalog_id and not catalog_row:
+        return None
+    name = catalog_row["name"] if catalog_row else OTHER
+    preview = catalog_row["preview"] if catalog_row else ""
+    total = count_products(catalog_id)
+    pages = max(1, (total + PAGE_SIZE - 1) // PAGE_SIZE)
+    page %= pages
+    where, args = products_filter(catalog_id)
     products = db.execute(
-        """SELECT * FROM products WHERE active=1 AND stock<>0
-        ORDER BY id DESC LIMIT ? OFFSET ?""",
-        (PAGE_SIZE, page * PAGE_SIZE),
+        f"SELECT * FROM products WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+        (*args, PAGE_SIZE, page * PAGE_SIZE),
     ).fetchall()
     rows = [[(f"{p['name']} — {price_line(p)}", f"p:{p['id']}")] for p in products]
     if pages > 1:
         rows.append([
-            ("◀️", f"pg:{(page - 1) % pages}"),
-            (f"{page + 1} / {pages}", "pg:noop"),
-            ("▶️", f"pg:{(page + 1) % pages}"),
+            ("◀️", f"co:{catalog_id}:{(page - 1) % pages}"),
+            (f"{page + 1} / {pages}", "ct:noop"),
+            ("▶️", f"co:{catalog_id}:{(page + 1) % pages}"),
         ])
-    return inline_kb(*rows)
+    ids = [item[0] for item in shop_catalogs()]
+    back = ids.index(catalog_id) if catalog_id in ids else 0
+    rows.append([("⬅️ К каталогам", f"ct:{back}")])
+    hint = "Выбери товар:" if products else "Здесь пока пусто."
+    text = f"📂 <b>{html.escape(name)}</b>\n{hint}"
+    return pick_media(preview), text, inline_kb(*rows)
 
 
 @router.message(F.text == "🛍 Товары")
 async def catalog(message: Message, state: FSMContext):
     await state.clear()
     touch_user(message.from_user)
-    keyboard = catalog_page(0)
-    if not keyboard:
+    card = catalog_card(0)
+    if not card:
         return await answer_banner(message, "catalog", "Пока товаров нет.")
-    await answer_banner(message, "catalog", "🛍 Выбери товар:", keyboard)
+    await send_card(message.bot, message.chat.id, *card)
 
 
-@router.callback_query(F.data.startswith("pg:"))
-async def turn_page(callback: CallbackQuery):
+@router.callback_query(F.data.startswith("ct:"))
+async def turn_catalog(callback: CallbackQuery):
     value = callback.data[3:]
     if not value.isdecimal():
         return await callback.answer()
-    keyboard = catalog_page(int(value))
-    if not keyboard:
-        return await callback.answer("Товаров больше нет", show_alert=True)
+    card = catalog_card(int(value))
+    if not card:
+        return await callback.answer("Товаров пока нет", show_alert=True)
+    await show_card(callback, *card)
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("co:"))
+async def open_catalog(callback: CallbackQuery):
     try:
-        # меняем только кнопки, гифка и текст остаются на месте
-        await callback.message.edit_reply_markup(reply_markup=keyboard)
-    except Exception:
-        log.warning("Не удалось перелистнуть каталог", exc_info=True)
-        return await callback.answer("Открой каталог заново")
+        _, catalog_id, page = callback.data.split(":")
+        card = catalog_products(int(catalog_id), int(page))
+    except ValueError:
+        return await callback.answer()
+    if not card:
+        return await callback.answer("Каталог удалён", show_alert=True)
+    await show_card(callback, *card)
     await callback.answer()
 
 
@@ -638,15 +803,23 @@ async def product_card(callback: CallbackQuery):
                 ]
             )
 
+    catalog_row = get_catalog(product["category_id"])
+    catalog_id = catalog_row["id"] if catalog_row else 0
+    rows.append([("⬅️ Назад", f"co:{catalog_id}:0")])
+    preview = product["preview"] or (catalog_row["preview"] if catalog_row else "")
+    media = pick_media(preview)
+
+    description = product["description"]
+    if media and len(description) > 750:  # подпись к медиа ограничена 1024 символами
+        description = description[:750] + "…"
     stock_text = "∞" if product["stock"] < 0 else str(product["stock"])
-    await callback.bot.send_message(
-        callback.from_user.id,
+    text = (
         f"<b>{html.escape(product['name'])}</b>\n\n"
-        f"{html.escape(product['description'])}\n\n"
+        f"{html.escape(description)}\n\n"
         f"💵 Цена: {price_line(product)}\n"
-        f"📦 В наличии: {stock_text}",
-        reply_markup=inline_kb(*rows),
+        f"📦 В наличии: {stock_text}"
     )
+    await show_card(callback, media, text, inline_kb(*rows))
     await callback.answer()
 
 
@@ -931,7 +1104,16 @@ admin_router.message.filter(
 async def admin_help(message: Message):
     await message.answer(
         "⚙️ <b>Админ-панель</b>\n\n"
+        "<b>Каталоги</b>\n"
+        "/addcat — новый каталог с превью\n"
+        "/cats — список каталогов\n"
+        "/renamecat ID название\n"
+        "/catpreview ID — заменить превью\n"
+        "/delcat ID — удалить (товары уйдут в «Разное»)\n\n"
+        "<b>Товары</b>\n"
         "/add — добавить товар\n"
+        "/preview ID — превью товара\n"
+        "/move ID_товара ID_каталога\n"
         "/list — список товаров\n"
         "/del ID — скрыть товар\n"
         "/price ID stars 50 — цена в звёздах\n"
@@ -950,8 +1132,157 @@ async def admin_help(message: Message):
 @admin_router.message(Command("add"))
 async def add_start(message: Message, state: FSMContext):
     await state.clear()
+    catalogs = db.execute("SELECT * FROM catalogs WHERE active=1 ORDER BY id").fetchall()
+    if not catalogs:
+        await state.set_state(AddProduct.name)
+        return await message.answer(
+            "Каталогов пока нет (создать: /addcat), товар попадёт в «Разное».\n"
+            "Название товара? (/cancel — отмена)"
+        )
+    await state.set_state(AddProduct.catalog)
+    rows = [[(row["name"], f"ac:{row['id']}")] for row in catalogs[:90]]
+    rows.append([(OTHER, "ac:0")])
+    await message.answer("В какой каталог добавить товар?", reply_markup=inline_kb(*rows))
+
+
+@admin_router.callback_query(AddProduct.catalog, F.data.startswith("ac:"))
+async def add_choose_catalog(callback: CallbackQuery, state: FSMContext):
+    if not is_admin(callback.from_user):
+        return await callback.answer()
+    value = callback.data[3:]
+    if not value.isdecimal() or (int(value) and not get_catalog(int(value))):
+        return await callback.answer("Такого каталога нет", show_alert=True)
+    await state.update_data(category_id=int(value))
     await state.set_state(AddProduct.name)
-    await message.answer("Название товара? (/cancel — отмена)")
+    await callback.bot.send_message(callback.from_user.id, "Название товара? (/cancel — отмена)")
+    await callback.answer()
+
+
+def media_value(message: Message):
+    """'тип:file_id' из присланного гиф/видео/фото или None."""
+    if message.animation:
+        return f"animation:{message.animation.file_id}"
+    if message.video:
+        return f"video:{message.video.file_id}"
+    if message.photo:
+        return f"photo:{message.photo[-1].file_id}"
+    return None
+
+
+@admin_router.message(Command("addcat"))
+async def addcat_start(message: Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(CatalogForm.name)
+    await message.answer("Название каталога? (/cancel — отмена)")
+
+
+@admin_router.message(CatalogForm.name, F.text, ~F.text.startswith("/"))
+async def addcat_name(message: Message, state: FSMContext):
+    name = message.text.strip()[:40]
+    if not name:
+        return await message.answer("Напиши название.")
+    await state.update_data(name=name)
+    await state.set_state(CatalogForm.preview)
+    await message.answer("Пришли превью: гиф, фото или видео. Без превью: /skip")
+
+
+@admin_router.message(CatalogForm.preview)
+async def addcat_preview(message: Message, state: FSMContext):
+    preview = "" if message.text == "/skip" else media_value(message)
+    if preview is None:
+        return await message.answer("Нужны гиф, фото или видео. Или /skip")
+    name = (await state.get_data())["name"]
+    catalog_id = db.execute(
+        "INSERT INTO catalogs(name, preview) VALUES(?,?)", (name, preview)
+    ).lastrowid
+    await state.clear()
+    await message.answer(
+        f"✅ Каталог #{catalog_id} создан. Добавить в него товар: /add", reply_markup=MENU
+    )
+
+
+@admin_router.message(Command("cats"))
+async def list_catalogs(message: Message):
+    rows = db.execute("SELECT * FROM catalogs WHERE active=1 ORDER BY id").fetchall()
+    lines = [
+        f"#{r['id']} {r['name']} — товаров: {count_products(r['id'])}"
+        f"{'' if r['preview'] else ' (без своего превью)'}"
+        for r in rows
+    ]
+    await message.answer(("\n".join(lines) or "Каталогов нет. /addcat")[:4096], parse_mode=None)
+
+
+@admin_router.message(Command("renamecat"))
+async def rename_catalog(message: Message, command: CommandObject):
+    parts = (command.args or "").split(maxsplit=1)
+    if len(parts) != 2 or not parts[0].isdecimal():
+        return await message.answer("Пример: /renamecat 1 Новое название")
+    changed = db.execute(
+        "UPDATE catalogs SET name=? WHERE id=? AND active=1",
+        (parts[1].strip()[:40], int(parts[0])),
+    ).rowcount
+    await message.answer("✅ Переименован." if changed else "Каталог не найден.")
+
+
+@admin_router.message(Command("delcat"))
+async def delete_catalog(message: Message, command: CommandObject):
+    value = (command.args or "").strip()
+    if not value.isdecimal() or not get_catalog(int(value)):
+        return await message.answer("Пример: /delcat 1 (номера: /cats)")
+    db.execute("UPDATE catalogs SET active=0 WHERE id=?", (int(value),))
+    db.execute("UPDATE products SET category_id=0 WHERE category_id=?", (int(value),))
+    await message.answer("🗑 Каталог удалён, его товары теперь в «Разное».")
+
+
+@admin_router.message(Command("move"))
+async def move_product(message: Message, command: CommandObject):
+    parts = (command.args or "").split()
+    if len(parts) != 2 or not all(p.isdecimal() for p in parts):
+        return await message.answer("Пример: /move 3 1 (товар 3 в каталог 1; 0 — «Разное»)")
+    product_id, catalog_id = map(int, parts)
+    if catalog_id and not get_catalog(catalog_id):
+        return await message.answer("Каталог не найден. /cats")
+    changed = db.execute(
+        "UPDATE products SET category_id=? WHERE id=? AND active=1", (catalog_id, product_id)
+    ).rowcount
+    await message.answer("✅ Перемещён." if changed else "Товар не найден. /list")
+
+
+async def ask_preview(message: Message, command: CommandObject, state: FSMContext, table: str):
+    value = (command.args or "").strip()
+    found = value.isdecimal() and db.execute(
+        f"SELECT 1 FROM {table} WHERE id=? AND active=1", (int(value),)
+    ).fetchone()
+    if not found:
+        return await message.answer(
+            f"Пример: /{command.command} 1 (номера: {'/cats' if table == 'catalogs' else '/list'})"
+        )
+    await state.clear()
+    await state.set_state(Preview.media)
+    await state.update_data(table=table, item_id=int(value))
+    await message.answer("Пришли гиф, фото или видео. Убрать превью: /skip, отмена: /cancel")
+
+
+@admin_router.message(Command("catpreview"))
+async def catalog_preview(message: Message, command: CommandObject, state: FSMContext):
+    await ask_preview(message, command, state, "catalogs")
+
+
+@admin_router.message(Command("preview"))
+async def product_preview(message: Message, command: CommandObject, state: FSMContext):
+    await ask_preview(message, command, state, "products")
+
+
+@admin_router.message(Preview.media)
+async def save_preview(message: Message, state: FSMContext):
+    preview = "" if message.text == "/skip" else media_value(message)
+    if preview is None:
+        return await message.answer("Нужны гиф, фото или видео. /skip — убрать, /cancel — отмена")
+    data = await state.get_data()
+    table = "catalogs" if data["table"] == "catalogs" else "products"
+    db.execute(f"UPDATE {table} SET preview=? WHERE id=?", (preview, data["item_id"]))
+    await state.clear()
+    await message.answer("✅ Превью сохранено." if preview else "✅ Превью убрано.")
 
 
 @admin_router.message(AddProduct.name, F.text, ~F.text.startswith("/"))
@@ -1033,17 +1364,18 @@ async def add_content(message: Message, state: FSMContext):
     data = await state.get_data()
     product_id = db.execute(
         """INSERT INTO products
-        (name,description,price_stars,price_usdt,stock,kind,file_id,content)
-        VALUES(?,?,?,?,?,?,?,?)""",
+        (name,description,price_stars,price_usdt,stock,kind,file_id,content,category_id)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
         (
             data["name"], data["description"], data["price_stars"],
             data["price_usdt"], data["stock"], kind, file_id, content,
+            data.get("category_id", 0),
         ),
     ).lastrowid
 
     await state.clear()
     await message.answer(
-        f"✅ Товар #{product_id} добавлен.",
+        f"✅ Товар #{product_id} добавлен. Своё превью: /preview {product_id}",
         reply_markup=MENU,
     )
 
@@ -1251,6 +1583,7 @@ async def main():
 
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
     init_db()
+    migrate_db()
     logging.info("База: %s", DB_PATH)
     bot = Bot(
         BOT_TOKEN,
@@ -1275,6 +1608,8 @@ async def main():
                 BotCommand(command="start", description="Открыть меню"),
                 BotCommand(command="paysupport", description="Помощь с оплатой"),
                 BotCommand(command="admin", description="Админ-панель"),
+                BotCommand(command="addcat", description="Новый каталог"),
+                BotCommand(command="cats", description="Список каталогов"),
                 BotCommand(command="add", description="Добавить товар"),
                 BotCommand(command="list", description="Список товаров"),
             ],
