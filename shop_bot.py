@@ -657,10 +657,7 @@ async def do_buy(callback: CallbackQuery):
             "Напиши администратору.",
         )
 
-    admin = db.execute(
-        "SELECT value FROM settings WHERE key='admin_id'"
-    ).fetchone()
-    if admin:
+    if ADMIN_ID:
         who = (
             f"@{callback.from_user.username}"
             if callback.from_user.username
@@ -668,7 +665,7 @@ async def do_buy(callback: CallbackQuery):
         )
         try:
             await callback.bot.send_message(
-                int(admin["value"]),
+                ADMIN_ID,
                 f"🛒 Заказ #{order_id}: {who} купил "
                 f"«{product['name']}» за {fmt(price, currency)}",
                 parse_mode=None,
