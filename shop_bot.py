@@ -16,7 +16,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup,
+    BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
     KeyboardButton, LabeledPrice, Message, PreCheckoutQuery, ReplyKeyboardMarkup,
 )
 
@@ -29,6 +29,10 @@ ADMIN_USERNAME = "bloya"
 DB_PATH = os.getenv("DB_PATH", "shop.db")
 XROCKET_URL = "https://pay.api.xrocket.exchange"
 CRYPTO = "USDT"
+MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
+# раздел -> файл баннера из папки media (можно заменить командой /banner)
+BANNERS = {"menu": None, "catalog": "catalog.mp4", "profile": "balance.mp4",
+           "topup": "balance.mp4", "orders": None}
 # =============================================
 
 MICRO = 1_000_000  # USDT храним целым числом, чтобы не было ошибок округления
@@ -251,8 +255,42 @@ class AddProduct(StatesGroup):
     content = State()
 
 
+class Banner(StatesGroup):
+    media = State()
+
+
 class TopUp(StatesGroup):
     amount = State()
+
+
+# ---------- баннеры ----------
+uploaded: dict[str, str] = {}  # файл -> file_id, чтобы не загружать каждый раз
+
+
+async def answer_banner(m: Message, section: str, text: str, reply_markup=None):
+    """Отвечает текстом с баннером раздела. Если баннер не отправился — просто текстом."""
+    row = db.execute("SELECT value FROM settings WHERE key=?", (f"banner_{section}",)).fetchone()
+    try:
+        if row:
+            kind, _, file_id = row["value"].partition(":")
+            if kind == "photo":
+                return await m.answer_photo(file_id, caption=text, reply_markup=reply_markup)
+            if kind == "animation":
+                return await m.answer_animation(file_id, caption=text, reply_markup=reply_markup)
+            if kind == "video":
+                return await m.answer_video(file_id, caption=text, reply_markup=reply_markup)
+        elif BANNERS[section]:
+            name = BANNERS[section]
+            path = os.path.join(MEDIA_DIR, name)
+            if name in uploaded or os.path.isfile(path):
+                sent = await m.answer_animation(
+                    uploaded.get(name) or FSInputFile(path), caption=text, reply_markup=reply_markup)
+                if sent.animation:
+                    uploaded[name] = sent.animation.file_id
+                return sent
+    except Exception:
+        logging.exception("Не удалось отправить баннер %s", section)
+    return await m.answer(text, reply_markup=reply_markup)
 
 
 # ---------- общие команды ----------
@@ -263,7 +301,7 @@ async def start(m: Message, state: FSMContext):
     text = f"👋 Привет, {html.escape(u['nick'])}!\nВыбирай в меню ниже."
     if is_admin(m.from_user):
         text += "\n\n⚙️ Ты админ: /admin"
-    await m.answer(text, reply_markup=MENU)
+    await answer_banner(m, "menu", text, MENU)
 
 
 @router.message(Command("cancel"))
@@ -296,7 +334,8 @@ async def pre_checkout(q: PreCheckoutQuery):
 async def profile(m: Message, state: FSMContext):
     await state.clear()
     u = touch_user(m.from_user)
-    await m.answer(
+    await answer_banner(
+        m, "profile",
         f"👤 Ник: <b>{html.escape(u['nick'])}</b>\n🆔 <code>{u['id']}</code>\n\n"
         f"⭐ Звёзды: <b>{u['stars']}</b>\n💎 Крипта: <b>{fmt(u['usdt'], 'usdt')}</b>\n\n"
         "Сменить ник: /nick НовыйНик")
@@ -319,8 +358,8 @@ async def catalog(m: Message, state: FSMContext):
     touch_user(m.from_user)
     items = db.execute("SELECT * FROM products WHERE active=1 AND stock<>0 ORDER BY id DESC LIMIT 90").fetchall()
     if not items:
-        return await m.answer("Пока товаров нет.")
-    await m.answer("🛍 Товары:", reply_markup=kb(
+        return await answer_banner(m, "catalog", "Пока товаров нет.")
+    await answer_banner(m, "catalog", "🛍 Товары:", kb(
         *[[(f"{p['name']} — {price_line(p)}", f"p:{p['id']}")] for p in items]))
 
 
@@ -397,8 +436,8 @@ async def my_orders(m: Message, state: FSMContext):
         "SELECT o.id, p.name FROM orders o JOIN products p ON p.id=o.product_id "
         "WHERE o.user_id=? ORDER BY o.id DESC LIMIT 30", (m.from_user.id,)).fetchall()
     if not rows:
-        return await m.answer("Покупок пока нет.")
-    await m.answer("Нажми, чтобы получить товар ещё раз:", reply_markup=kb(
+        return await answer_banner(m, "orders", "Покупок пока нет.")
+    await answer_banner(m, "orders", "Нажми, чтобы получить товар ещё раз:", kb(
         *[[(f"#{r['id']} {r['name']}", f"o:{r['id']}")] for r in rows]))
 
 
@@ -418,7 +457,7 @@ async def resend(c: CallbackQuery):
 async def topup_menu(m: Message, state: FSMContext):
     await state.clear()
     touch_user(m.from_user)
-    await m.answer("Чем пополнить баланс?", reply_markup=kb(
+    await answer_banner(m, "topup", "Чем пополнить баланс?", kb(
         [("⭐ Звёздами", "t:stars")], [(f"💎 Криптой ({CRYPTO}, xRocket)", "t:usdt")]))
 
 
@@ -495,6 +534,8 @@ async def admin_help(m: Message):
         "/balance @ник +100 stars — начислить\n"
         "/balance @ник -2.5 usdt — списать\n"
         "/setnick @ник НовыйНик\n"
+        "/banner раздел — картинка/гиф раздела\n"
+        "/banner раздел off — убрать картинку\n"
         "/cancel — отменить ввод")
 
 
@@ -670,6 +711,36 @@ async def set_nick(m: Message, command: CommandObject):
         return await m.answer(NOT_FOUND)
     db.execute("UPDATE users SET nick=? WHERE id=?", (parts[1], u["id"]))
     await m.answer("✅ Ник изменён.")
+
+
+@admin_router.message(Command("banner"))
+async def banner_start(m: Message, command: CommandObject, state: FSMContext):
+    parts = (command.args or "").lower().split()
+    if not parts or parts[0] not in BANNERS or parts[1:] not in ([], ["off"]):
+        return await m.answer("Пример: /banner catalog\nРазделы: " + ", ".join(BANNERS))
+    await state.clear()
+    if parts[1:] == ["off"]:
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?, 'off:')", (f"banner_{parts[0]}",))
+        return await m.answer("✅ Картинка убрана.")
+    await state.set_state(Banner.media)
+    await state.update_data(section=parts[0])
+    await m.answer("Пришли фото, гиф или видео. Отмена: /cancel")
+
+
+@admin_router.message(Banner.media, ~F.text.startswith("/"))
+async def banner_save(m: Message, state: FSMContext):
+    if m.animation:
+        value = f"animation:{m.animation.file_id}"
+    elif m.video:
+        value = f"video:{m.video.file_id}"
+    elif m.photo:
+        value = f"photo:{m.photo[-1].file_id}"
+    else:
+        return await m.answer("Нужно фото, гиф или видео (не файлом). Отмена: /cancel")
+    section = (await state.get_data())["section"]
+    db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (f"banner_{section}", value))
+    await state.clear()
+    await m.answer("✅ Картинка сохранена.")
 
 
 # ---------- запуск ----------
