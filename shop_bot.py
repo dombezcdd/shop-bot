@@ -556,28 +556,58 @@ async def change_nick(message: Message, command: CommandObject):
 
 # -------------------- CATALOG / PURCHASES --------------------
 
+PAGE_SIZE = 5  # товаров на одной странице каталога
+
+
+def catalog_page(page: int):
+    """Клавиатура страницы каталога. None, если товаров нет."""
+    total = db.execute(
+        "SELECT COUNT(*) FROM products WHERE active=1 AND stock<>0"
+    ).fetchone()[0]
+    if not total:
+        return None
+    pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
+    page %= pages  # листание по кругу
+    products = db.execute(
+        """SELECT * FROM products WHERE active=1 AND stock<>0
+        ORDER BY id DESC LIMIT ? OFFSET ?""",
+        (PAGE_SIZE, page * PAGE_SIZE),
+    ).fetchall()
+    rows = [[(f"{p['name']} — {price_line(p)}", f"p:{p['id']}")] for p in products]
+    if pages > 1:
+        rows.append([
+            ("◀️", f"pg:{(page - 1) % pages}"),
+            (f"{page + 1} / {pages}", "pg:noop"),
+            ("▶️", f"pg:{(page + 1) % pages}"),
+        ])
+    return inline_kb(*rows)
+
+
 @router.message(F.text == "🛍 Товары")
 async def catalog(message: Message, state: FSMContext):
     await state.clear()
     touch_user(message.from_user)
-    products = db.execute(
-        """SELECT * FROM products
-        WHERE active=1 AND stock<>0 ORDER BY id DESC LIMIT 90"""
-    ).fetchall()
-
-    if not products:
+    keyboard = catalog_page(0)
+    if not keyboard:
         return await answer_banner(message, "catalog", "Пока товаров нет.")
+    await answer_banner(message, "catalog", "🛍 Выбери товар:", keyboard)
 
-    await answer_banner(
-        message, "catalog",
-        "🛍 Выбери товар:",
-        reply_markup=inline_kb(
-            *[
-                [(f"{p['name']} — {price_line(p)}", f"p:{p['id']}")]
-                for p in products
-            ]
-        ),
-    )
+
+@router.callback_query(F.data.startswith("pg:"))
+async def turn_page(callback: CallbackQuery):
+    value = callback.data[3:]
+    if not value.isdecimal():
+        return await callback.answer()
+    keyboard = catalog_page(int(value))
+    if not keyboard:
+        return await callback.answer("Товаров больше нет", show_alert=True)
+    try:
+        # меняем только кнопки, гифка и текст остаются на месте
+        await callback.message.edit_reply_markup(reply_markup=keyboard)
+    except Exception:
+        log.warning("Не удалось перелистнуть каталог", exc_info=True)
+        return await callback.answer("Открой каталог заново")
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("p:"))
