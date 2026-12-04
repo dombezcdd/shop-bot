@@ -1135,7 +1135,7 @@ async def main():
         )
 
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
-    init_db(DB_PATH)
+    init_db()
     logging.info("База: %s", DB_PATH)
     bot = Bot(
         BOT_TOKEN,
