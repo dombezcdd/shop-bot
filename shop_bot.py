@@ -3,6 +3,7 @@
 Переменные окружения:
   BOT_TOKEN       — токен Telegram-бота
   XROCKET_TOKEN   — токен xRocket Pay (обязательно)
+  ADMIN_ID        — твой числовой Telegram ID (обязательно)
   DB_PATH         — путь к SQLite (необязательно, по умолчанию shop.db)
 """
 
@@ -24,13 +25,15 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     BotCommand, CallbackQuery, KeyboardButton, LabeledPrice, Message,
     PreCheckoutQuery, ReplyKeyboardMarkup,
+    BotCommandScopeDefault, BotCommandScopeChat,
 )
 
 # -------------------- CONFIG --------------------
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 XROCKET_TOKEN = os.getenv("XROCKET_TOKEN", "").strip()
-ADMIN_USERNAME = "bloya"  # первый вход с этим username закрепляет числовой Telegram ID
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0").strip() or "0")
+ADMIN_USERNAME = "bloya"  # контакт для вопросов по оплате
 DB_PATH = os.getenv("DB_PATH", "shop.db")
 XROCKET_URL = "https://pay.api.xrocket.exchange"
 CRYPTO = "USDT"
@@ -126,22 +129,8 @@ def touch_user(tg_user):
 
 
 def is_admin(tg_user) -> bool:
-    row = db.execute(
-        "SELECT value FROM settings WHERE key='admin_id'"
-    ).fetchone()
-    if row:
-        return int(row["value"]) == tg_user.id
-
-    if (tg_user.username or "").lower() == ADMIN_USERNAME.lower():
-        db.execute(
-            "INSERT OR IGNORE INTO settings(key,value) VALUES('admin_id',?)",
-            (str(tg_user.id),),
-        )
-        saved = db.execute(
-            "SELECT value FROM settings WHERE key='admin_id'"
-        ).fetchone()
-        return bool(saved and int(saved["value"]) == tg_user.id)
-    return False
+    """Администратор определяется только по числовому Telegram ID из ADMIN_ID."""
+    return bool(ADMIN_ID and tg_user and tg_user.id == ADMIN_ID)
 
 
 def parse_amount(raw: str, currency: str):
@@ -1136,6 +1125,8 @@ async def set_nick(message: Message, command: CommandObject):
 async def main():
     if not BOT_TOKEN or ":" not in BOT_TOKEN:
         raise SystemExit("Ошибка: задай корректную переменную BOT_TOKEN.")
+    if not ADMIN_ID:
+        raise SystemExit("Ошибка: задай числовую переменную окружения ADMIN_ID.")
     if not XROCKET_TOKEN:
         raise SystemExit(
             "Ошибка: задай XROCKET_TOKEN в переменных окружения Bothost."
@@ -1149,11 +1140,29 @@ async def main():
     dispatcher = Dispatcher()
     dispatcher.include_routers(router, admin_router)
 
-    await bot.set_my_commands([
-        BotCommand(command="start", description="Открыть меню"),
-        BotCommand(command="paysupport", description="Помощь с оплатой"),
-        BotCommand(command="admin", description="Админ-панель"),
-    ])
+    # Обычным пользователям показываем только общие команды.
+    await bot.set_my_commands(
+        [
+            BotCommand(command="start", description="Открыть меню"),
+            BotCommand(command="paysupport", description="Помощь с оплатой"),
+        ],
+        scope=BotCommandScopeDefault(),
+    )
+
+    # Админские команды видны только в личном чате с владельцем.
+    if ADMIN_ID:
+        await bot.set_my_commands(
+            [
+                BotCommand(command="start", description="Открыть меню"),
+                BotCommand(command="paysupport", description="Помощь с оплатой"),
+                BotCommand(command="admin", description="Админ-панель"),
+                BotCommand(command="add", description="Добавить товар"),
+                BotCommand(command="list", description="Список товаров"),
+            ],
+            scope=BotCommandScopeChat(chat_id=ADMIN_ID),
+        )
+    else:
+        log.warning("ADMIN_ID не задан: админские команды недоступны.")
 
     watcher = asyncio.create_task(invoice_watcher(bot))
     try:
