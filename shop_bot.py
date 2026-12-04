@@ -1,4 +1,10 @@
-"""Бот-магазин: меню, товары, баланс, пополнение звёздами и USDT (xRocket Pay)."""
+"""Telegram-магазин: каталог, товары, баланс, Stars и xRocket Pay.
+
+Переменные окружения:
+  BOT_TOKEN       — токен Telegram-бота
+  XROCKET_TOKEN   — токен xRocket Pay (обязательно)
+  DB_PATH         — путь к SQLite (необязательно, по умолчанию shop.db)
+"""
 
 import asyncio
 import html
@@ -16,84 +22,132 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    BotCommand, CallbackQuery, FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup,
-    KeyboardButton, LabeledPrice, Message, PreCheckoutQuery, ReplyKeyboardMarkup,
+    BotCommand, CallbackQuery, KeyboardButton, LabeledPrice, Message,
+    PreCheckoutQuery, ReplyKeyboardMarkup,
 )
 
-# ================= НАСТРОЙКИ =================
-# Токен бота от @BotFather
-BOT_TOKEN = os.getenv("BOT_TOKEN", "ВСТАВЬ_ТОКЕН_БОТА")
-# Токен приложения xRocket Pay. Репозиторий с этим файлом держать только приватным!
-XROCKET_TOKEN = os.getenv("XROCKET_TOKEN") or "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhcHBJZCI6IjMxMjM2MSIsImp0aSI6ImFwcDozMTIzNjE6MzI2ZTY2OGYtNjA4OC00MjU5LTg3ZTctZWU5OTJhMWM2Y2Q2IiwiaWF0IjoxNzk2Mzc5NDAyfQ.jAEyG4faBJC9yv6BLLVyMMG7gaV8r3B9vyL91kImlik"
-ADMIN_USERNAME = "bloya"
+# -------------------- CONFIG --------------------
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+XROCKET_TOKEN = os.getenv("XROCKET_TOKEN", "").strip()
+ADMIN_USERNAME = "bloya"  # первый вход с этим username закрепляет числовой Telegram ID
 DB_PATH = os.getenv("DB_PATH", "shop.db")
 XROCKET_URL = "https://pay.api.xrocket.exchange"
 CRYPTO = "USDT"
-MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
-# раздел -> файл баннера из папки media (можно заменить командой /banner)
-BANNERS = {"menu": None, "catalog": "catalog.mp4", "profile": "balance.mp4",
-           "topup": "balance.mp4", "orders": None}
-# =============================================
+MICRO = 1_000_000
 
-MICRO = 1_000_000  # USDT храним целым числом, чтобы не было ошибок округления
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+log = logging.getLogger("shop")
+
 router = Router()
 router.message.filter(F.chat.type == "private")
 
-# ---------- база данных ----------
+
+# -------------------- DATABASE --------------------
+
 db: sqlite3.Connection
 
 
-def init_db(path: str = DB_PATH):
+def init_db():
     global db
-    db = sqlite3.connect(path, isolation_level=None)
+    db = sqlite3.connect(DB_PATH, isolation_level=None)
     db.row_factory = sqlite3.Row
+    db.execute("PRAGMA journal_mode=WAL")
     db.executescript("""
     CREATE TABLE IF NOT EXISTS users(
-        id INTEGER PRIMARY KEY, username TEXT, nick TEXT,
-        stars INTEGER NOT NULL DEFAULT 0, usdt INTEGER NOT NULL DEFAULT 0);
+        id INTEGER PRIMARY KEY,
+        username TEXT,
+        nick TEXT,
+        stars INTEGER NOT NULL DEFAULT 0,
+        usdt INTEGER NOT NULL DEFAULT 0
+    );
+
     CREATE TABLE IF NOT EXISTS products(
-        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, description TEXT,
-        price_stars INTEGER, price_usdt INTEGER, stock INTEGER,
-        kind TEXT, file_id TEXT, content TEXT, active INTEGER NOT NULL DEFAULT 1);
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        price_stars INTEGER NOT NULL DEFAULT 0,
+        price_usdt INTEGER NOT NULL DEFAULT 0,
+        stock INTEGER NOT NULL DEFAULT -1,
+        kind TEXT NOT NULL DEFAULT 'text',
+        file_id TEXT,
+        content TEXT NOT NULL DEFAULT '',
+        active INTEGER NOT NULL DEFAULT 1
+    );
+
     CREATE TABLE IF NOT EXISTS orders(
-        id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, product_id INTEGER,
-        currency TEXT, price INTEGER, created INTEGER);
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        product_id INTEGER NOT NULL,
+        currency TEXT NOT NULL,
+        price INTEGER NOT NULL,
+        created INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS invoices(
-        id TEXT PRIMARY KEY, user_id INTEGER, amount INTEGER, link TEXT,
-        status TEXT NOT NULL DEFAULT 'pending', created INTEGER);
+        id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        amount INTEGER NOT NULL,
+        link TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created INTEGER NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS star_payments(
-        charge_id TEXT PRIMARY KEY, user_id INTEGER, amount INTEGER, created INTEGER);
-    CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT);
+        charge_id TEXT PRIMARY KEY,
+        user_id INTEGER NOT NULL,
+        amount INTEGER NOT NULL,
+        created INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS settings(
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
     """)
 
 
-def touch_user(tg_user) -> sqlite3.Row:
+def touch_user(tg_user):
     username = (tg_user.username or "").lower()
-    if username:  # юзернейм мог перейти к другому человеку
-        db.execute("UPDATE users SET username='' WHERE username=? AND id<>?", (username, tg_user.id))
+    if username:
+        db.execute(
+            "UPDATE users SET username='' WHERE username=? AND id<>?",
+            (username, tg_user.id),
+        )
     db.execute(
-        "INSERT INTO users(id, username, nick) VALUES(?,?,?) "
-        "ON CONFLICT(id) DO UPDATE SET username=excluded.username",
-        (tg_user.id, username, tg_user.full_name))
+        """INSERT INTO users(id, username, nick) VALUES(?,?,?)
+        ON CONFLICT(id) DO UPDATE SET username=excluded.username""",
+        (tg_user.id, username, tg_user.full_name),
+    )
     return db.execute("SELECT * FROM users WHERE id=?", (tg_user.id,)).fetchone()
 
 
 def is_admin(tg_user) -> bool:
-    """Первый заход @bloya закрепляет админа за его числовым ID."""
-    row = db.execute("SELECT value FROM settings WHERE key='admin_id'").fetchone()
+    row = db.execute(
+        "SELECT value FROM settings WHERE key='admin_id'"
+    ).fetchone()
     if row:
         return int(row["value"]) == tg_user.id
+
     if (tg_user.username or "").lower() == ADMIN_USERNAME.lower():
-        db.execute("INSERT INTO settings VALUES('admin_id', ?)", (str(tg_user.id),))
-        return True
+        db.execute(
+            "INSERT OR IGNORE INTO settings(key,value) VALUES('admin_id',?)",
+            (str(tg_user.id),),
+        )
+        saved = db.execute(
+            "SELECT value FROM settings WHERE key='admin_id'"
+        ).fetchone()
+        return bool(saved and int(saved["value"]) == tg_user.id)
     return False
 
 
-def parse_amount(text: str, currency: str) -> int | None:
-    """Строка -> целые звёзды или микро-USDT. None, если неверно."""
+def parse_amount(raw: str, currency: str):
     try:
-        value = Decimal(text.strip().replace(",", "."))
-    except InvalidOperation:
+        value = Decimal(raw.strip().replace(",", "."))
+    except (InvalidOperation, AttributeError):
         return None
     if not value.is_finite() or value <= 0 or value > 1_000_000:
         return None
@@ -106,43 +160,73 @@ def parse_amount(text: str, currency: str) -> int | None:
 def fmt(amount: int, currency: str) -> str:
     if currency == "stars":
         return f"{amount} ⭐"
-    text = f"{Decimal(amount) / MICRO:f}"
-    if "." in text:
-        text = text.rstrip("0").rstrip(".")
-    return f"{text} {CRYPTO}"
+    value = f"{Decimal(amount) / MICRO:f}"
+    if "." in value:
+        value = value.rstrip("0").rstrip(".")
+    return f"{value} {CRYPTO}"
 
 
-def price_line(p) -> str:
+def price_line(product) -> str:
     parts = []
-    if p["price_stars"]:
-        parts.append(fmt(p["price_stars"], "stars"))
-    if p["price_usdt"]:
-        parts.append(fmt(p["price_usdt"], "usdt"))
-    return " или ".join(parts)
+    if product["price_stars"]:
+        parts.append(fmt(product["price_stars"], "stars"))
+    if product["price_usdt"]:
+        parts.append(fmt(product["price_usdt"], "usdt"))
+    return " или ".join(parts) or "Цена не задана"
 
+
+def find_user(who: str):
+    who = who.strip().lstrip("@").lower()
+    if who.isdecimal():
+        return db.execute(
+            "SELECT * FROM users WHERE id=?", (int(who),)
+        ).fetchone()
+    return db.execute(
+        "SELECT * FROM users WHERE username=? AND username<>''", (who,)
+    ).fetchone()
+
+
+NOT_FOUND = "Пользователь не найден. Сначала он должен нажать /start."
+
+
+# -------------------- BALANCE / ORDERS --------------------
 
 def buy(user_id: int, product_id: int, currency: str, shown_price: int):
-    """Атомарная покупка. Возвращает (order_id, None) или (None, причина)."""
     column = {"stars": "stars", "usdt": "usdt"}[currency]
     db.execute("BEGIN IMMEDIATE")
     try:
-        p = db.execute("SELECT * FROM products WHERE id=? AND active=1", (product_id,)).fetchone()
-        if not p or p["stock"] == 0:
+        product = db.execute(
+            "SELECT * FROM products WHERE id=? AND active=1", (product_id,)
+        ).fetchone()
+
+        if not product or product["stock"] == 0:
             reason = "Товар закончился или удалён."
-        elif p[f"price_{column}"] != shown_price:
-            reason = "Цена изменилась, открой товар заново."
+        elif product[f"price_{column}"] != shown_price:
+            reason = "Цена изменилась. Открой товар заново."
         else:
             paid = db.execute(
-                f"UPDATE users SET {column}={column}-? WHERE id=? AND {column}>=?",
-                (shown_price, user_id, shown_price)).rowcount
+                f"""UPDATE users SET {column}={column}-?
+                WHERE id=? AND {column}>=?""",
+                (shown_price, user_id, shown_price),
+            ).rowcount
+
             if paid:
-                db.execute("UPDATE products SET stock=stock-1 WHERE id=? AND stock>0", (product_id,))
+                if product["stock"] > 0:
+                    db.execute(
+                        "UPDATE products SET stock=stock-1 WHERE id=? AND stock>0",
+                        (product_id,),
+                    )
                 order_id = db.execute(
-                    "INSERT INTO orders(user_id, product_id, currency, price, created) VALUES(?,?,?,?,?)",
-                    (user_id, product_id, currency, shown_price, int(time.time()))).lastrowid
+                    """INSERT INTO orders
+                    (user_id,product_id,currency,price,created)
+                    VALUES(?,?,?,?,?)""",
+                    (user_id, product_id, currency, shown_price, int(time.time())),
+                ).lastrowid
                 db.execute("COMMIT")
                 return order_id, None
-            reason = "Не хватает баланса. Нажми «💰 Пополнить»."
+
+            reason = "Недостаточно средств. Нажми «💰 Пополнить»."
+
         db.execute("ROLLBACK")
         return None, reason
     except Exception:
@@ -153,97 +237,193 @@ def buy(user_id: int, product_id: int, currency: str, shown_price: int):
 def credit_stars(charge_id: str, user_id: int, amount: int) -> bool:
     db.execute("BEGIN IMMEDIATE")
     try:
-        new = db.execute("INSERT OR IGNORE INTO star_payments VALUES(?,?,?,?)",
-                         (charge_id, user_id, amount, int(time.time()))).rowcount
-        if new:
-            db.execute("UPDATE users SET stars=stars+? WHERE id=?", (amount, user_id))
+        inserted = db.execute(
+            "INSERT OR IGNORE INTO star_payments VALUES(?,?,?,?)",
+            (charge_id, user_id, amount, int(time.time())),
+        ).rowcount
+        if inserted:
+            db.execute(
+                "UPDATE users SET stars=stars+? WHERE id=?",
+                (amount, user_id),
+            )
         db.execute("COMMIT")
-        return bool(new)
+        return bool(inserted)
     except Exception:
         db.execute("ROLLBACK")
         raise
 
 
 def credit_invoice(invoice_id: str):
-    """Зачисляет счёт xRocket только один раз."""
+    """Зачисляет один оплаченный счёт не более одного раза."""
     db.execute("BEGIN IMMEDIATE")
     try:
-        inv = db.execute("SELECT * FROM invoices WHERE id=? AND status<>'paid'", (invoice_id,)).fetchone()
-        if inv:
-            db.execute("UPDATE invoices SET status='paid' WHERE id=?", (invoice_id,))
-            db.execute("UPDATE users SET usdt=usdt+? WHERE id=?", (inv["amount"], inv["user_id"]))
+        invoice = db.execute(
+            "SELECT * FROM invoices WHERE id=? AND status='pending'",
+            (invoice_id,),
+        ).fetchone()
+        if invoice:
+            db.execute(
+                "UPDATE invoices SET status='paid' WHERE id=? AND status='pending'",
+                (invoice_id,),
+            )
+            db.execute(
+                "UPDATE users SET usdt=usdt+? WHERE id=?",
+                (invoice["amount"], invoice["user_id"]),
+            )
         db.execute("COMMIT")
-        return inv
+        return invoice
     except Exception:
         db.execute("ROLLBACK")
         raise
 
 
-# ---------- xRocket Pay ----------
+# -------------------- XROCKET PAY --------------------
+
 async def xrocket(method: str, path: str, **kwargs) -> dict:
+    if not XROCKET_TOKEN:
+        raise RuntimeError("Не задана переменная окружения XROCKET_TOKEN")
+
     headers = {"Authorization": f"Bearer {XROCKET_TOKEN}"}
-    timeout = aiohttp.ClientTimeout(total=20)
-    async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
-        async with session.request(method, XROCKET_URL + path, **kwargs) as resp:
-            body = await resp.text()
-            if resp.status != 200:
-                raise RuntimeError(f"xRocket {resp.status}: {body[:500]}")
-            return await resp.json(content_type=None)
+    timeout = aiohttp.ClientTimeout(total=25)
+
+    async with aiohttp.ClientSession(
+        timeout=timeout, headers=headers
+    ) as session:
+        async with session.request(
+            method, XROCKET_URL + path, **kwargs
+        ) as response:
+            body = await response.text()
+
+            # 201 Created — успешное создание счёта, как и любой 2xx.
+            if not 200 <= response.status < 300:
+                raise RuntimeError(
+                    f"xRocket HTTP {response.status}: {body[:700]}"
+                )
+
+            try:
+                result = await response.json(content_type=None)
+            except Exception as exc:
+                raise RuntimeError(
+                    f"xRocket вернул не JSON: {body[:500]}"
+                ) from exc
+
+            if not isinstance(result, dict):
+                raise RuntimeError("xRocket вернул неожиданный формат ответа")
+            return result
 
 
 async def create_crypto_invoice(user_id: int, amount: int):
-    data = await xrocket("POST", "/api/v1/invoices", json={
-        "priceCurrency": CRYPTO,
-        "priceAmount": f"{Decimal(amount) / MICRO:f}",
-        "numPayments": 1,
-        "expiresIn": 3_600_000,  # 1 час, в миллисекундах
-        "clientInvoiceId": uuid.uuid4().hex,
-        "description": "Пополнение баланса в магазине",
-    })
-    invoice_id, link = data["id"], data["links"]["telegramBotLink"]
-    db.execute("INSERT INTO invoices(id, user_id, amount, link, created) VALUES(?,?,?,?,?)",
-               (invoice_id, user_id, amount, link, int(time.time())))
-    return invoice_id, link
+    result = await xrocket(
+        "POST",
+        "/api/v1/invoices",
+        json={
+            "priceCurrency": CRYPTO,
+            "priceAmount": f"{Decimal(amount) / MICRO:f}",
+            "numPayments": 1,
+            "expiresIn": 3_600_000,
+            "clientInvoiceId": uuid.uuid4().hex,
+            "description": "Пополнение баланса в магазине",
+        },
+    )
+
+    # API в ответе создания возвращает id и links.telegramBotLink.
+    invoice_id = result.get("id")
+    links = result.get("links") or {}
+    link = links.get("telegramBotLink")
+
+    if not invoice_id or not link:
+        raise RuntimeError(
+            f"xRocket не вернул id или telegramBotLink: {str(result)[:500]}"
+        )
+
+    db.execute(
+        """INSERT INTO invoices(id,user_id,amount,link,created)
+        VALUES(?,?,?,?,?)""",
+        (str(invoice_id), user_id, amount, link, int(time.time())),
+    )
+    return str(invoice_id), link
 
 
 async def check_invoice(bot: Bot, invoice_id: str) -> str:
-    data = await xrocket("GET", "/api/v1/invoice", params={"invoiceId": invoice_id})
-    status = data["status"]
+    result = await xrocket(
+        "GET",
+        "/api/v1/invoice",
+        params={"invoiceId": invoice_id},
+    )
+
+    status = result.get("status")
+    if not status:
+        raise RuntimeError(
+            f"xRocket не вернул статус счёта: {str(result)[:500]}"
+        )
+
     if status == "paid":
-        inv = credit_invoice(invoice_id)
-        if inv:
+        invoice = credit_invoice(invoice_id)
+        if invoice:
             try:
-                await bot.send_message(inv["user_id"], f"✅ Баланс пополнен на {fmt(inv['amount'], 'usdt')}")
+                await bot.send_message(
+                    invoice["user_id"],
+                    f"✅ Баланс пополнен на {fmt(invoice['amount'], 'usdt')}",
+                )
             except Exception:
-                logging.exception("Не удалось уведомить пользователя")
+                log.exception("Не удалось уведомить пользователя об оплате")
+
     elif status in ("expired", "cancelled"):
-        db.execute("UPDATE invoices SET status=? WHERE id=? AND status='pending'", (status, invoice_id))
+        db.execute(
+            """UPDATE invoices SET status=?
+            WHERE id=? AND status='pending'""",
+            (status, invoice_id),
+        )
+
     return status
 
 
 async def invoice_watcher(bot: Bot):
     while True:
-        rows = db.execute("SELECT id FROM invoices WHERE status='pending'").fetchall()
-        for row in rows:
-            try:
-                await check_invoice(bot, row["id"])
-            except Exception as e:
-                logging.warning("Проверка счёта %s: %s", row["id"], e)
-            await asyncio.sleep(1)
+        try:
+            rows = db.execute(
+                "SELECT id FROM invoices WHERE status='pending'"
+            ).fetchall()
+            for row in rows:
+                try:
+                    await check_invoice(bot, row["id"])
+                except Exception:
+                    log.exception("Ошибка проверки счёта %s", row["id"])
+                await asyncio.sleep(1)
+        except Exception:
+            log.exception("Ошибка фоновой проверки счетов")
         await asyncio.sleep(20)
 
 
-# ---------- клавиатуры ----------
-MENU = ReplyKeyboardMarkup(resize_keyboard=True, keyboard=[
-    [KeyboardButton(text="🛍 Товары"), KeyboardButton(text="👤 Профиль")],
-    [KeyboardButton(text="💰 Пополнить"), KeyboardButton(text="📦 Мои покупки")],
-])
+# -------------------- KEYBOARDS / STATES --------------------
+
+MENU = ReplyKeyboardMarkup(
+    resize_keyboard=True,
+    keyboard=[
+        [KeyboardButton(text="🛍 Товары"), KeyboardButton(text="👤 Профиль")],
+        [KeyboardButton(text="💰 Пополнить"), KeyboardButton(text="📦 Мои покупки")],
+    ],
+)
 
 
-def kb(*rows):
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [InlineKeyboardButton(text=t, **({"url": d} if d.startswith("http") else {"callback_data": d}))
-         for t, d in row] for row in rows])
+def inline_kb(*rows):
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=label,
+                    **(
+                        {"url": destination}
+                        if destination.startswith("https://")
+                        else {"callback_data": destination}
+                    ),
+                )
+                for label, destination in row
+            ]
+            for row in rows
+        ]
+    )
 
 
 class AddProduct(StatesGroup):
@@ -255,511 +435,733 @@ class AddProduct(StatesGroup):
     content = State()
 
 
-class Banner(StatesGroup):
-    media = State()
-
-
 class TopUp(StatesGroup):
     amount = State()
 
 
-# ---------- баннеры ----------
-uploaded: dict[str, str] = {}  # файл -> file_id, чтобы не загружать каждый раз
+# -------------------- START / PROFILE --------------------
 
-
-async def answer_banner(m: Message, section: str, text: str, reply_markup=None):
-    """Отвечает текстом с баннером раздела. Если баннер не отправился — просто текстом."""
-    row = db.execute("SELECT value FROM settings WHERE key=?", (f"banner_{section}",)).fetchone()
-    try:
-        if row:
-            kind, _, file_id = row["value"].partition(":")
-            if kind == "photo":
-                return await m.answer_photo(file_id, caption=text, reply_markup=reply_markup)
-            if kind == "animation":
-                return await m.answer_animation(file_id, caption=text, reply_markup=reply_markup)
-            if kind == "video":
-                return await m.answer_video(file_id, caption=text, reply_markup=reply_markup)
-        elif BANNERS[section]:
-            name = BANNERS[section]
-            path = os.path.join(MEDIA_DIR, name)
-            if name in uploaded or os.path.isfile(path):
-                sent = await m.answer_animation(
-                    uploaded.get(name) or FSInputFile(path), caption=text, reply_markup=reply_markup)
-                if sent.animation:
-                    uploaded[name] = sent.animation.file_id
-                return sent
-    except Exception:
-        logging.exception("Не удалось отправить баннер %s", section)
-    return await m.answer(text, reply_markup=reply_markup)
-
-
-# ---------- общие команды ----------
 @router.message(CommandStart())
-async def start(m: Message, state: FSMContext):
+async def start(message: Message, state: FSMContext):
     await state.clear()
-    u = touch_user(m.from_user)
-    text = f"👋 Привет, {html.escape(u['nick'])}!\nВыбирай в меню ниже."
-    if is_admin(m.from_user):
-        text += "\n\n⚙️ Ты админ: /admin"
-    await answer_banner(m, "menu", text, MENU)
+    user = touch_user(message.from_user)
+    text = f"👋 Привет, {html.escape(user['nick'])}!\nВыбирай нужный раздел в меню."
+    if is_admin(message.from_user):
+        text += "\n\n⚙️ Ты администратор. Команда /admin"
+    await message.answer(text, reply_markup=MENU)
 
 
 @router.message(Command("cancel"))
-async def cancel(m: Message, state: FSMContext):
+async def cancel(message: Message, state: FSMContext):
     await state.clear()
-    await m.answer("Отменено.", reply_markup=MENU)
+    await message.answer("Действие отменено.", reply_markup=MENU)
 
 
 @router.message(Command("paysupport"))
-async def paysupport(m: Message):
-    await m.answer(f"Вопросы по оплате: @{ADMIN_USERNAME}")
+async def paysupport(message: Message):
+    await message.answer(f"Вопросы по оплате: @{ADMIN_USERNAME}")
 
 
-# Оплата звёздами: должна стоять выше обработчиков диалогов
 @router.message(F.successful_payment)
-async def paid_stars(m: Message):
-    touch_user(m.from_user)
-    sp = m.successful_payment
-    if sp.currency == "XTR" and credit_stars(sp.telegram_payment_charge_id, m.from_user.id, sp.total_amount):
-        await m.answer(f"✅ Баланс пополнен на {sp.total_amount} ⭐")
+async def successful_stars_payment(message: Message):
+    touch_user(message.from_user)
+    payment = message.successful_payment
+    if payment.currency == "XTR":
+        added = credit_stars(
+            payment.telegram_payment_charge_id,
+            message.from_user.id,
+            payment.total_amount,
+        )
+        if added:
+            await message.answer(
+                f"✅ Баланс пополнен на {payment.total_amount} ⭐"
+            )
 
 
 @router.pre_checkout_query()
-async def pre_checkout(q: PreCheckoutQuery):
-    ok = q.currency == "XTR" and q.invoice_payload == f"topup:{q.from_user.id}:{q.total_amount}"
-    await q.answer(ok=ok, error_message=None if ok else "Счёт недействителен, создай новый.")
+async def pre_checkout(query: PreCheckoutQuery):
+    valid = (
+        query.currency == "XTR"
+        and query.invoice_payload.startswith(f"topup:{query.from_user.id}:")
+    )
+    await query.answer(
+        ok=valid,
+        error_message=None if valid else "Счёт недействителен. Создай новый.",
+    )
 
 
 @router.message(F.text == "👤 Профиль")
-async def profile(m: Message, state: FSMContext):
+async def profile(message: Message, state: FSMContext):
     await state.clear()
-    u = touch_user(m.from_user)
-    await answer_banner(
-        m, "profile",
-        f"👤 Ник: <b>{html.escape(u['nick'])}</b>\n🆔 <code>{u['id']}</code>\n\n"
-        f"⭐ Звёзды: <b>{u['stars']}</b>\n💎 Крипта: <b>{fmt(u['usdt'], 'usdt')}</b>\n\n"
-        "Сменить ник: /nick НовыйНик")
+    user = touch_user(message.from_user)
+    await message.answer(
+        f"👤 Ник: <b>{html.escape(user['nick'])}</b>\n"
+        f"🆔 <code>{user['id']}</code>\n\n"
+        f"⭐ Звёзды: <b>{user['stars']}</b>\n"
+        f"💎 Крипта: <b>{fmt(user['usdt'], 'usdt')}</b>\n\n"
+        "Сменить ник: /nick НовыйНик"
+    )
 
 
 @router.message(Command("nick"))
-async def change_nick(m: Message, command: CommandObject):
-    touch_user(m.from_user)
+async def change_nick(message: Message, command: CommandObject):
+    touch_user(message.from_user)
     nick = (command.args or "").strip()
     if not 1 <= len(nick) <= 32:
-        return await m.answer("Напиши так: /nick НовыйНик (до 32 символов)")
-    db.execute("UPDATE users SET nick=? WHERE id=?", (nick, m.from_user.id))
-    await m.answer(f"✅ Ник: {html.escape(nick)}")
+        return await message.answer(
+            "Использование: /nick НовыйНик (до 32 символов)"
+        )
+    db.execute(
+        "UPDATE users SET nick=? WHERE id=?",
+        (nick, message.from_user.id),
+    )
+    await message.answer(f"✅ Ник изменён на {html.escape(nick)}")
 
 
-# ---------- товары и покупки ----------
+# -------------------- CATALOG / PURCHASES --------------------
+
 @router.message(F.text == "🛍 Товары")
-async def catalog(m: Message, state: FSMContext):
+async def catalog(message: Message, state: FSMContext):
     await state.clear()
-    touch_user(m.from_user)
-    items = db.execute("SELECT * FROM products WHERE active=1 AND stock<>0 ORDER BY id DESC LIMIT 90").fetchall()
-    if not items:
-        return await answer_banner(m, "catalog", "Пока товаров нет.")
-    await answer_banner(m, "catalog", "🛍 Товары:", kb(
-        *[[(f"{p['name']} — {price_line(p)}", f"p:{p['id']}")] for p in items]))
+    touch_user(message.from_user)
+    products = db.execute(
+        """SELECT * FROM products
+        WHERE active=1 AND stock<>0 ORDER BY id DESC LIMIT 90"""
+    ).fetchall()
+
+    if not products:
+        return await message.answer("Пока товаров нет.")
+
+    await message.answer(
+        "🛍 Выбери товар:",
+        reply_markup=inline_kb(
+            *[
+                [(f"{p['name']} — {price_line(p)}", f"p:{p['id']}")]
+                for p in products
+            ]
+        ),
+    )
 
 
 @router.callback_query(F.data.startswith("p:"))
-async def product_card(c: CallbackQuery):
-    p = db.execute("SELECT * FROM products WHERE id=? AND active=1", (int(c.data[2:]),)).fetchone()
-    if not p or p["stock"] == 0:
-        return await c.answer("Товара больше нет", show_alert=True)
+async def product_card(callback: CallbackQuery):
+    try:
+        product_id = int(callback.data[2:])
+    except ValueError:
+        return await callback.answer("Некорректный товар", show_alert=True)
+
+    product = db.execute(
+        "SELECT * FROM products WHERE id=? AND active=1",
+        (product_id,),
+    ).fetchone()
+
+    if not product or product["stock"] == 0:
+        return await callback.answer("Товара больше нет", show_alert=True)
+
     rows = []
-    for cur in ("stars", "usdt"):
-        price = p[f"price_{cur}"]
+    for currency in ("stars", "usdt"):
+        price = product[f"price_{currency}"]
         if price:
-            rows.append([(f"Купить за {fmt(price, cur)}", f"b:{p['id']}:{cur}:{price}")])
-    left = "∞" if p["stock"] < 0 else p["stock"]
-    await c.bot.send_message(
-        c.from_user.id,
-        f"<b>{html.escape(p['name'])}</b>\n\n{html.escape(p['description'])}\n\n"
-        f"💵 Цена: {price_line(p)}\n📦 В наличии: {left}",
-        reply_markup=kb(*rows))
-    await c.answer()
+            rows.append(
+                [
+                    (
+                        f"Купить за {fmt(price, currency)}",
+                        f"b:{product['id']}:{currency}:{price}",
+                    )
+                ]
+            )
+
+    stock_text = "∞" if product["stock"] < 0 else str(product["stock"])
+    await callback.bot.send_message(
+        callback.from_user.id,
+        f"<b>{html.escape(product['name'])}</b>\n\n"
+        f"{html.escape(product['description'])}\n\n"
+        f"💵 Цена: {price_line(product)}\n"
+        f"📦 В наличии: {stock_text}",
+        reply_markup=inline_kb(*rows),
+    )
+    await callback.answer()
 
 
-async def deliver(bot: Bot, user_id: int, p):
-    head = f"📦 {p['name']}"
-    if p["kind"] == "text":
-        await bot.send_message(user_id, f"{head}\n\n{p['content']}"[:4096], parse_mode=None)
-        return
-    send = {"photo": bot.send_photo, "video": bot.send_video, "document": bot.send_document}[p["kind"]]
-    await send(user_id, p["file_id"], caption=f"{head}\n\n{p['content']}"[:1024], parse_mode=None)
+async def deliver(bot: Bot, user_id: int, product):
+    caption = f"📦 {product['name']}\n\n{product['content']}"
+    if product["kind"] == "text":
+        await bot.send_message(
+            user_id, caption[:4096], parse_mode=None
+        )
+    elif product["kind"] == "photo":
+        await bot.send_photo(
+            user_id, product["file_id"],
+            caption=caption[:1024], parse_mode=None,
+        )
+    elif product["kind"] == "video":
+        await bot.send_video(
+            user_id, product["file_id"],
+            caption=caption[:1024], parse_mode=None,
+        )
+    elif product["kind"] == "document":
+        await bot.send_document(
+            user_id, product["file_id"],
+            caption=caption[:1024], parse_mode=None,
+        )
+    else:
+        raise RuntimeError("Неизвестный тип товара")
 
 
 @router.callback_query(F.data.startswith("b:"))
-async def confirm_buy(c: CallbackQuery):
-    _, pid, cur, price = c.data.split(":")
-    await c.bot.send_message(
-        c.from_user.id, f"Подтвердить покупку за {fmt(int(price), cur)}?",
-        reply_markup=kb([("✅ Да, купить", f"y:{pid}:{cur}:{price}")]))
-    await c.answer()
+async def confirm_buy(callback: CallbackQuery):
+    try:
+        _, product_id, currency, price = callback.data.split(":")
+        if currency not in ("stars", "usdt"):
+            raise ValueError
+        int(product_id)
+        int(price)
+    except ValueError:
+        return await callback.answer("Некорректные данные", show_alert=True)
+
+    await callback.bot.send_message(
+        callback.from_user.id,
+        f"Подтвердить покупку за {fmt(int(price), currency)}?",
+        reply_markup=inline_kb(
+            [("✅ Да, купить", f"y:{product_id}:{currency}:{price}")]
+        ),
+    )
+    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("y:"))
-async def do_buy(c: CallbackQuery):
-    _, pid, cur, price = c.data.split(":")
-    touch_user(c.from_user)
-    # убираем кнопку, чтобы не купить дважды случайным нажатием
+async def do_buy(callback: CallbackQuery):
     try:
-        await c.message.delete()
-    except Exception:
-        return await c.answer("Уже обработано")
-    order_id, error = buy(c.from_user.id, int(pid), cur, int(price))
+        _, product_id, currency, price = callback.data.split(":")
+        product_id, price = int(product_id), int(price)
+        if currency not in ("stars", "usdt"):
+            raise ValueError
+    except ValueError:
+        return await callback.answer("Некорректные данные", show_alert=True)
+
+    touch_user(callback.from_user)
+    order_id, error = buy(
+        callback.from_user.id, product_id, currency, price
+    )
     if error:
-        return await c.answer(error, show_alert=True)
-    await c.answer("Оплачено ✅")
-    p = db.execute("SELECT * FROM products WHERE id=?", (int(pid),)).fetchone()
+        return await callback.answer(error, show_alert=True)
+
     try:
-        await deliver(c.bot, c.from_user.id, p)
+        await callback.message.edit_reply_markup(reply_markup=None)
     except Exception:
-        logging.exception("Ошибка выдачи")
-        await c.bot.send_message(c.from_user.id, "Покупка сохранена. Забери товар в «📦 Мои покупки».")
-    admin = db.execute("SELECT value FROM settings WHERE key='admin_id'").fetchone()
+        pass
+
+    await callback.answer("Оплачено ✅")
+    product = db.execute(
+        "SELECT * FROM products WHERE id=?", (product_id,)
+    ).fetchone()
+
+    try:
+        await deliver(callback.bot, callback.from_user.id, product)
+    except Exception:
+        log.exception("Не удалось выдать товар после заказа #%s", order_id)
+        await callback.bot.send_message(
+            callback.from_user.id,
+            "Покупка сохранена, но автоматическая выдача не удалась. "
+            "Напиши администратору.",
+        )
+
+    admin = db.execute(
+        "SELECT value FROM settings WHERE key='admin_id'"
+    ).fetchone()
     if admin:
-        who = f"@{c.from_user.username}" if c.from_user.username else str(c.from_user.id)
+        who = (
+            f"@{callback.from_user.username}"
+            if callback.from_user.username
+            else str(callback.from_user.id)
+        )
         try:
-            await c.bot.send_message(int(admin["value"]), f"🛒 Заказ #{order_id}: {who} купил "
-                                     f"«{p['name']}» за {fmt(int(price), cur)}", parse_mode=None)
+            await callback.bot.send_message(
+                int(admin["value"]),
+                f"🛒 Заказ #{order_id}: {who} купил "
+                f"«{product['name']}» за {fmt(price, currency)}",
+                parse_mode=None,
+            )
         except Exception:
-            logging.exception("Не удалось уведомить админа")
+            log.exception("Не удалось уведомить администратора")
 
 
 @router.message(F.text == "📦 Мои покупки")
-async def my_orders(m: Message, state: FSMContext):
+async def my_orders(message: Message, state: FSMContext):
     await state.clear()
-    rows = db.execute(
-        "SELECT o.id, p.name FROM orders o JOIN products p ON p.id=o.product_id "
-        "WHERE o.user_id=? ORDER BY o.id DESC LIMIT 30", (m.from_user.id,)).fetchall()
-    if not rows:
-        return await answer_banner(m, "orders", "Покупок пока нет.")
-    await answer_banner(m, "orders", "Нажми, чтобы получить товар ещё раз:", kb(
-        *[[(f"#{r['id']} {r['name']}", f"o:{r['id']}")] for r in rows]))
+    orders = db.execute(
+        """SELECT o.id, p.name FROM orders o
+        JOIN products p ON p.id=o.product_id
+        WHERE o.user_id=? ORDER BY o.id DESC LIMIT 30""",
+        (message.from_user.id,),
+    ).fetchall()
+
+    if not orders:
+        return await message.answer("Покупок пока нет.")
+
+    await message.answer(
+        "Нажми на заказ, чтобы получить товар повторно:",
+        reply_markup=inline_kb(
+            *[
+                [(f"#{row['id']} {row['name']}", f"o:{row['id']}")]
+                for row in orders
+            ]
+        ),
+    )
 
 
 @router.callback_query(F.data.startswith("o:"))
-async def resend(c: CallbackQuery):
-    p = db.execute(
-        "SELECT p.* FROM orders o JOIN products p ON p.id=o.product_id WHERE o.id=? AND o.user_id=?",
-        (int(c.data[2:]), c.from_user.id)).fetchone()
-    if not p:
-        return await c.answer("Не найдено", show_alert=True)
-    await deliver(c.bot, c.from_user.id, p)
-    await c.answer()
+async def resend_order(callback: CallbackQuery):
+    try:
+        order_id = int(callback.data[2:])
+    except ValueError:
+        return await callback.answer("Некорректный заказ", show_alert=True)
+
+    product = db.execute(
+        """SELECT p.* FROM orders o
+        JOIN products p ON p.id=o.product_id
+        WHERE o.id=? AND o.user_id=?""",
+        (order_id, callback.from_user.id),
+    ).fetchone()
+
+    if not product:
+        return await callback.answer("Заказ не найден", show_alert=True)
+
+    try:
+        await deliver(callback.bot, callback.from_user.id, product)
+        await callback.answer("Товар отправлен")
+    except Exception:
+        log.exception("Ошибка повторной выдачи заказа #%s", order_id)
+        await callback.answer("Не удалось отправить товар", show_alert=True)
 
 
-# ---------- пополнение ----------
+# -------------------- TOP UPS --------------------
+
 @router.message(F.text == "💰 Пополнить")
-async def topup_menu(m: Message, state: FSMContext):
+async def topup_menu(message: Message, state: FSMContext):
     await state.clear()
-    touch_user(m.from_user)
-    await answer_banner(m, "topup", "Чем пополнить баланс?", kb(
-        [("⭐ Звёздами", "t:stars")], [(f"💎 Криптой ({CRYPTO}, xRocket)", "t:usdt")]))
+    touch_user(message.from_user)
+    await message.answer(
+        "Чем пополнить баланс?",
+        reply_markup=inline_kb(
+            [("⭐ Звёздами", "t:stars")],
+            [(f"💎 Криптой ({CRYPTO}, xRocket)", "t:usdt")],
+        ),
+    )
 
 
 @router.callback_query(F.data.startswith("t:"))
-async def topup_choose(c: CallbackQuery, state: FSMContext):
-    cur = c.data[2:]
+async def topup_choose(callback: CallbackQuery, state: FSMContext):
+    currency = callback.data[2:]
+    if currency not in ("stars", "usdt"):
+        return await callback.answer("Неизвестный способ оплаты", show_alert=True)
+
     await state.set_state(TopUp.amount)
-    await state.update_data(currency=cur)
-    hint = "звёзд (от 1 до 10000)" if cur == "stars" else f"{CRYPTO} (например 1.5)"
-    await c.bot.send_message(c.from_user.id, f"Напиши сумму в {hint}.\nОтмена: /cancel")
-    await c.answer()
+    await state.update_data(currency=currency)
+    hint = (
+        "звёзд (целое число от 1 до 10000)"
+        if currency == "stars"
+        else f"{CRYPTO} (например 1.5)"
+    )
+    await callback.bot.send_message(
+        callback.from_user.id,
+        f"Напиши сумму в {hint}.\nОтмена: /cancel",
+    )
+    await callback.answer()
 
 
 @router.message(TopUp.amount, F.text, ~F.text.startswith("/"))
-async def topup_amount(m: Message, state: FSMContext):
-    cur = (await state.get_data())["currency"]
-    amount = parse_amount(m.text, cur)
-    if amount is None or (cur == "stars" and amount > 10000):
-        return await m.answer("Неверная сумма, напиши ещё раз или /cancel")
-    touch_user(m.from_user)
+async def topup_amount(message: Message, state: FSMContext):
+    data = await state.get_data()
+    currency = data.get("currency")
+    amount = parse_amount(message.text, currency)
+
+    if amount is None or (
+        currency == "stars" and amount > 10000
+    ):
+        return await message.answer(
+            "Неверная сумма. Напиши ещё раз или /cancel."
+        )
+
+    touch_user(message.from_user)
     await state.clear()
-    if cur == "stars":
-        return await m.answer_invoice(
-            title="Пополнение баланса", description=f"{amount} звёзд на баланс магазина",
-            payload=f"topup:{m.from_user.id}:{amount}", currency="XTR", provider_token="",
-            prices=[LabeledPrice(label="Пополнение", amount=amount)])
+
+    if currency == "stars":
+        return await message.answer_invoice(
+            title="Пополнение баланса",
+            description=f"{amount} звёзд на баланс магазина",
+            payload=f"topup:{message.from_user.id}:{amount}",
+            currency="XTR",
+            provider_token="",
+            prices=[LabeledPrice(label="Пополнение", amount=amount)],
+        )
+
     try:
-        invoice_id, link = await create_crypto_invoice(m.from_user.id, amount)
-    except Exception as e:
-        logging.error("Создание счёта: %s", e)
-        text = "Не получилось создать счёт, попробуй позже."
-        if is_admin(m.from_user):
-            text += f"\n\n{html.escape(str(e)[:600])}"
-        return await m.answer(text)
-    await m.answer(
-        f"Счёт на {fmt(amount, 'usdt')} (действует 1 час).\nПосле оплаты баланс зачислится сам.",
-        reply_markup=kb([("💎 Оплатить", link)], [("🔄 Проверить оплату", f"c:{invoice_id}")]))
+        invoice_id, link = await create_crypto_invoice(
+            message.from_user.id, amount
+        )
+    except Exception:
+        log.exception("Не удалось создать xRocket invoice")
+        return await message.answer(
+            "Не получилось создать счёт. Попробуй позже. "
+            "Если ошибка повторяется, обратись к администратору."
+        )
+
+    await message.answer(
+        f"Счёт на {fmt(amount, 'usdt')} создан и действует 1 час.\n"
+        "После оплаты баланс зачислится автоматически.",
+        reply_markup=inline_kb(
+            [("💎 Оплатить", link)],
+            [("🔄 Проверить оплату", f"c:{invoice_id}")],
+        ),
+    )
 
 
 @router.callback_query(F.data.startswith("c:"))
-async def check_button(c: CallbackQuery):
-    inv = db.execute("SELECT * FROM invoices WHERE id=? AND user_id=?",
-                     (c.data[2:], c.from_user.id)).fetchone()
-    if not inv:
-        return await c.answer("Счёт не найден", show_alert=True)
-    if inv["status"] == "paid":
-        return await c.answer("Уже зачислено ✅", show_alert=True)
+async def check_button(callback: CallbackQuery):
+    invoice_id = callback.data[2:]
+    invoice = db.execute(
+        "SELECT * FROM invoices WHERE id=? AND user_id=?",
+        (invoice_id, callback.from_user.id),
+    ).fetchone()
+
+    if not invoice:
+        return await callback.answer("Счёт не найден", show_alert=True)
+    if invoice["status"] == "paid":
+        return await callback.answer("Уже зачислено ✅", show_alert=True)
+    if invoice["status"] in ("expired", "cancelled"):
+        return await callback.answer("Счёт больше не действует", show_alert=True)
+
     try:
-        status = await check_invoice(c.bot, inv["id"])
-    except Exception as e:
-        logging.warning("Проверка счёта: %s", e)
-        return await c.answer("xRocket не отвечает, попробуй позже", show_alert=True)
-    text = {"paid": "Оплачено ✅", "expired": "Счёт истёк", "cancelled": "Счёт отменён"}
-    await c.answer(text.get(status, "Оплата пока не поступила"), show_alert=True)
+        status = await check_invoice(callback.bot, invoice_id)
+    except Exception:
+        log.exception("Ошибка ручной проверки счёта %s", invoice_id)
+        return await callback.answer(
+            "Не удалось проверить оплату. Попробуй позже.",
+            show_alert=True,
+        )
+
+    messages = {
+        "paid": "Оплачено и зачислено ✅",
+        "expired": "Срок действия счёта истёк",
+        "cancelled": "Счёт отменён",
+    }
+    await callback.answer(
+        messages.get(status, "Оплата пока не поступила"),
+        show_alert=True,
+    )
 
 
-# ---------- админка ----------
+# -------------------- ADMIN --------------------
+
 admin_router = Router()
-admin_router.message.filter(F.chat.type == "private", lambda m: is_admin(m.from_user))
+admin_router.message.filter(
+    F.chat.type == "private",
+    lambda message: is_admin(message.from_user),
+)
 
 
 @admin_router.message(Command("admin"))
-async def admin_help(m: Message):
-    await m.answer(
-        "⚙️ <b>Админка</b>\n\n"
+async def admin_help(message: Message):
+    await message.answer(
+        "⚙️ <b>Админ-панель</b>\n\n"
         "/add — добавить товар\n"
-        "/list — все товары\n"
-        "/del ID — удалить товар\n"
+        "/list — список товаров\n"
+        "/del ID — скрыть товар\n"
         "/price ID stars 50 — цена в звёздах\n"
-        "/price ID usdt 1.5 — цена в крипте\n"
-        "(0 вместо цены убирает этот способ)\n"
-        "/desc ID текст — новое описание\n\n"
-        "/user @ник — профиль человека\n"
-        "/balance @ник +100 stars — начислить\n"
-        "/balance @ник -2.5 usdt — списать\n"
-        "/setnick @ник НовыйНик\n"
-        "/banner раздел — картинка/гиф раздела\n"
-        "/banner раздел off — убрать картинку\n"
-        "/cancel — отменить ввод")
+        "/price ID usdt 1.5 — цена в USDT\n"
+        "/desc ID текст — изменить описание\n\n"
+        "/user @ник — профиль пользователя\n"
+        "/balance @ник +100 stars — начислить звёзды\n"
+        "/balance @ник -2.5 usdt — списать USDT\n"
+        "/setnick @ник НовыйНик\n\n"
+        "/cancel — отменить ввод"
+    )
 
 
 @admin_router.message(Command("add"))
-async def add_start(m: Message, state: FSMContext):
+async def add_start(message: Message, state: FSMContext):
     await state.clear()
     await state.set_state(AddProduct.name)
-    await m.answer("Название товара? (/cancel — отмена)")
+    await message.answer("Название товара? (/cancel — отмена)")
 
 
 @admin_router.message(AddProduct.name, F.text, ~F.text.startswith("/"))
-async def add_name(m: Message, state: FSMContext):
-    await state.update_data(name=m.text.strip()[:40])
+async def add_name(message: Message, state: FSMContext):
+    name = message.text.strip()
+    if not name:
+        return await message.answer("Название не может быть пустым.")
+    await state.update_data(name=name[:40])
     await state.set_state(AddProduct.description)
-    await m.answer("Описание товара?")
+    await message.answer("Описание товара?")
 
 
 @admin_router.message(AddProduct.description, F.text, ~F.text.startswith("/"))
-async def add_description(m: Message, state: FSMContext):
-    await state.update_data(description=m.text.strip()[:3000])
+async def add_description(message: Message, state: FSMContext):
+    await state.update_data(description=message.text.strip()[:3000])
     await state.set_state(AddProduct.price_stars)
-    await m.answer("Цена в звёздах ⭐? (0 — не продавать за звёзды)")
+    await message.answer("Цена в звёздах ⭐? (0 — отключить)")
 
 
 @admin_router.message(AddProduct.price_stars, F.text, ~F.text.startswith("/"))
-async def add_price_stars(m: Message, state: FSMContext):
-    price = 0 if m.text.strip() == "0" else parse_amount(m.text, "stars")
+async def add_price_stars(message: Message, state: FSMContext):
+    raw = message.text.strip()
+    price = 0 if raw == "0" else parse_amount(raw, "stars")
     if price is None:
-        return await m.answer("Нужно целое число, например 50 или 0")
+        return await message.answer("Укажи целое число, например 50 или 0.")
     await state.update_data(price_stars=price)
     await state.set_state(AddProduct.price_usdt)
-    await m.answer(f"Цена в {CRYPTO}? (например 1.5; 0 — не продавать за крипту)")
+    await message.answer(f"Цена в {CRYPTO}? Например 1.5; 0 — отключить.")
 
 
 @admin_router.message(AddProduct.price_usdt, F.text, ~F.text.startswith("/"))
-async def add_price_usdt(m: Message, state: FSMContext):
-    price = 0 if m.text.strip() == "0" else parse_amount(m.text, "usdt")
+async def add_price_usdt(message: Message, state: FSMContext):
+    raw = message.text.strip()
+    price = 0 if raw == "0" else parse_amount(raw, "usdt")
     if price is None:
-        return await m.answer("Нужно число, например 1.5 или 0")
-    if not price and not (await state.get_data())["price_stars"]:
-        return await m.answer("Обе цены не могут быть 0. Напиши цену в крипте.")
+        return await message.answer("Укажи число, например 1.5 или 0.")
+
+    data = await state.get_data()
+    if not price and not data.get("price_stars"):
+        return await message.answer("Обе цены не могут быть 0.")
+
     await state.update_data(price_usdt=price)
     await state.set_state(AddProduct.stock)
-    await m.answer("Сколько штук в наличии? (-1 — бесконечно)")
+    await message.answer("Сколько штук в наличии? -1 означает безлимитно.")
 
 
 @admin_router.message(AddProduct.stock, F.text, ~F.text.startswith("/"))
-async def add_stock(m: Message, state: FSMContext):
+async def add_stock(message: Message, state: FSMContext):
     try:
-        stock = int(m.text.strip())
+        stock = int(message.text.strip())
     except ValueError:
-        return await m.answer("Нужно число: например 10 или -1")
+        return await message.answer("Укажи целое число: например 10 или -1.")
+
     if not (stock == -1 or 0 < stock <= 1_000_000):
-        return await m.answer("Нужно число больше 0 или -1")
+        return await message.answer("Укажи число больше 0 или -1.")
+
     await state.update_data(stock=stock)
     await state.set_state(AddProduct.content)
-    await m.answer("Что получит покупатель после оплаты? Пришли текст, фото, видео или файл.")
+    await message.answer(
+        "Что получит покупатель после оплаты? Пришли текст, фото, видео или документ."
+    )
 
 
-@admin_router.message(AddProduct.content, ~F.text.startswith("/"))
-async def add_content(m: Message, state: FSMContext):
-    if m.text:
-        kind, file_id, content = "text", None, m.text
-    elif m.photo:
-        kind, file_id, content = "photo", m.photo[-1].file_id, m.caption or ""
-    elif m.video:
-        kind, file_id, content = "video", m.video.file_id, m.caption or ""
-    elif m.document:
-        kind, file_id, content = "document", m.document.file_id, m.caption or ""
+@admin_router.message(AddProduct.content)
+async def add_content(message: Message, state: FSMContext):
+    if message.text and not message.text.startswith("/"):
+        kind, file_id, content = "text", None, message.text
+    elif message.photo:
+        kind, file_id, content = "photo", message.photo[-1].file_id, message.caption or ""
+    elif message.video:
+        kind, file_id, content = "video", message.video.file_id, message.caption or ""
+    elif message.document:
+        kind, file_id, content = "document", message.document.file_id, message.caption or ""
     else:
-        return await m.answer("Нужен текст, фото, видео или файл.")
-    d = await state.get_data()
-    pid = db.execute(
-        "INSERT INTO products(name, description, price_stars, price_usdt, stock, kind, file_id, content) "
-        "VALUES(?,?,?,?,?,?,?,?)",
-        (d["name"], d["description"], d["price_stars"], d["price_usdt"], d["stock"],
-         kind, file_id, content)).lastrowid
+        return await message.answer(
+            "Пришли текст, фото, видео или документ. /cancel — отмена."
+        )
+
+    data = await state.get_data()
+    product_id = db.execute(
+        """INSERT INTO products
+        (name,description,price_stars,price_usdt,stock,kind,file_id,content)
+        VALUES(?,?,?,?,?,?,?,?)""",
+        (
+            data["name"], data["description"], data["price_stars"],
+            data["price_usdt"], data["stock"], kind, file_id, content,
+        ),
+    ).lastrowid
+
     await state.clear()
-    await m.answer(f"✅ Товар #{pid} добавлен.", reply_markup=MENU)
+    await message.answer(
+        f"✅ Товар #{product_id} добавлен.",
+        reply_markup=MENU,
+    )
 
 
 @admin_router.message(Command("list"))
-async def list_products(m: Message):
-    rows = db.execute("SELECT * FROM products WHERE active=1 ORDER BY id DESC LIMIT 40").fetchall()
-    lines = [f"#{p['id']} {p['name']} — {price_line(p)}, шт: {'∞' if p['stock'] < 0 else p['stock']}"
-             for p in rows]
-    await m.answer(("\n".join(lines) or "Товаров нет.")[:4096], parse_mode=None)
+async def list_products(message: Message):
+    products = db.execute(
+        "SELECT * FROM products ORDER BY id DESC LIMIT 60"
+    ).fetchall()
+    lines = [
+        f"#{p['id']} {p['name']} — {price_line(p)}, "
+        f"остаток: {'∞' if p['stock'] < 0 else p['stock']}, "
+        f"{'активен' if p['active'] else 'скрыт'}"
+        for p in products
+    ]
+    await message.answer(
+        ("\n".join(lines) or "Товаров пока нет.")[:4096],
+        parse_mode=None,
+    )
 
 
 @admin_router.message(Command("del"))
-async def delete_product(m: Message, command: CommandObject):
-    arg = (command.args or "").strip()
-    if not arg.isdecimal():
-        return await m.answer("Пример: /del 3")
-    n = db.execute("UPDATE products SET active=0 WHERE id=? AND active=1", (int(arg),)).rowcount
-    await m.answer("🗑 Удалён." if n else "Товар не найден.")
+async def delete_product(message: Message, command: CommandObject):
+    raw = (command.args or "").strip()
+    if not raw.isdecimal():
+        return await message.answer("Пример: /del 3")
+    changed = db.execute(
+        "UPDATE products SET active=0 WHERE id=? AND active=1",
+        (int(raw),),
+    ).rowcount
+    await message.answer("🗑 Товар скрыт." if changed else "Товар не найден.")
 
 
 @admin_router.message(Command("price"))
-async def set_price(m: Message, command: CommandObject):
+async def set_price(message: Message, command: CommandObject):
     parts = (command.args or "").split()
-    if len(parts) != 3 or not parts[0].isdecimal() or parts[1].lower() not in ("stars", "usdt"):
-        return await m.answer("Пример: /price 3 stars 50  или  /price 3 usdt 1.5")
-    pid, cur = int(parts[0]), parts[1].lower()
-    price = 0 if parts[2] == "0" else parse_amount(parts[2], cur)
-    p = db.execute("SELECT * FROM products WHERE id=? AND active=1", (pid,)).fetchone()
-    if price is None or not p:
-        return await m.answer("Неверная цена или нет такого товара.")
-    other = p["price_usdt" if cur == "stars" else "price_stars"]
-    if not price and not other:
-        return await m.answer("У товара должна остаться хотя бы одна цена.")
-    db.execute(f"UPDATE products SET price_{cur}=? WHERE id=?", (price, pid))
-    await m.answer("✅ Цена изменена.")
+    if (
+        len(parts) != 3
+        or not parts[0].isdecimal()
+        or parts[1].lower() not in ("stars", "usdt")
+    ):
+        return await message.answer(
+            "Пример: /price 3 stars 50 или /price 3 usdt 1.5"
+        )
+
+    product_id = int(parts[0])
+    currency = parts[1].lower()
+    raw = parts[2]
+    price = 0 if raw == "0" else parse_amount(raw, currency)
+    product = db.execute(
+        "SELECT * FROM products WHERE id=? AND active=1",
+        (product_id,),
+    ).fetchone()
+
+    if price is None or not product:
+        return await message.answer("Неверная цена или товар не найден.")
+
+    other_price = product[
+        "price_usdt" if currency == "stars" else "price_stars"
+    ]
+    if not price and not other_price:
+        return await message.answer("У товара должна остаться хотя бы одна цена.")
+
+    db.execute(
+        f"UPDATE products SET price_{currency}=? WHERE id=?",
+        (price, product_id),
+    )
+    await message.answer("✅ Цена изменена.")
 
 
 @admin_router.message(Command("desc"))
-async def set_description(m: Message, command: CommandObject):
+async def set_description(message: Message, command: CommandObject):
     parts = (command.args or "").split(maxsplit=1)
     if len(parts) != 2 or not parts[0].isdecimal():
-        return await m.answer("Пример: /desc 3 Новое описание")
-    n = db.execute("UPDATE products SET description=? WHERE id=? AND active=1",
-                   (parts[1][:3000], int(parts[0]))).rowcount
-    await m.answer("✅ Описание изменено." if n else "Товар не найден.")
+        return await message.answer("Пример: /desc 3 Новое описание")
 
-
-def find_user(who: str):
-    who = who.lstrip("@").lower()
-    if who.isdecimal():
-        return db.execute("SELECT * FROM users WHERE id=?", (int(who),)).fetchone()
-    return db.execute("SELECT * FROM users WHERE username=? AND username<>''", (who,)).fetchone()
-
-
-NOT_FOUND = "Пользователь не найден. Он должен сначала нажать /start в боте."
+    changed = db.execute(
+        "UPDATE products SET description=? WHERE id=? AND active=1",
+        (parts[1][:3000], int(parts[0])),
+    ).rowcount
+    await message.answer(
+        "✅ Описание изменено." if changed else "Товар не найден."
+    )
 
 
 @admin_router.message(Command("user"))
-async def user_info(m: Message, command: CommandObject):
-    u = find_user((command.args or "").strip())
-    if not u:
-        return await m.answer(NOT_FOUND)
-    await m.answer(f"Ник: {u['nick']}\n@{u['username']}\nID: {u['id']}\n"
-                   f"{fmt(u['stars'], 'stars')} | {fmt(u['usdt'], 'usdt')}", parse_mode=None)
+async def user_info(message: Message, command: CommandObject):
+    user = find_user((command.args or "").strip())
+    if not user:
+        return await message.answer(NOT_FOUND)
+
+    username = f"@{user['username']}" if user["username"] else "нет"
+    await message.answer(
+        f"Ник: {user['nick']}\n"
+        f"Username: {username}\n"
+        f"ID: {user['id']}\n"
+        f"{fmt(user['stars'], 'stars')} | {fmt(user['usdt'], 'usdt')}",
+        parse_mode=None,
+    )
 
 
 @admin_router.message(Command("balance"))
-async def change_balance(m: Message, command: CommandObject):
+async def change_balance(message: Message, command: CommandObject):
     parts = (command.args or "").split()
-    if len(parts) != 3 or parts[1][:1] not in "+-" or parts[2].lower() not in ("stars", "usdt"):
-        return await m.answer("Пример: /balance @ник +100 stars  или  /balance @ник -2 usdt")
-    cur = parts[2].lower()
-    amount = parse_amount(parts[1][1:], cur)
-    u = find_user(parts[0])
-    if not u:
-        return await m.answer(NOT_FOUND)
+    if (
+        len(parts) != 3
+        or parts[1][:1] not in ("+", "-")
+        or parts[2].lower() not in ("stars", "usdt")
+    ):
+        return await message.answer(
+            "Пример: /balance @ник +100 stars или /balance @ник -2.5 usdt"
+        )
+
+    currency = parts[2].lower()
+    amount = parse_amount(parts[1][1:], currency)
+    user = find_user(parts[0])
+
+    if not user:
+        return await message.answer(NOT_FOUND)
     if amount is None:
-        return await m.answer("Неверная сумма.")
+        return await message.answer("Неверная сумма.")
+
     delta = amount if parts[1][0] == "+" else -amount
-    n = db.execute(f"UPDATE users SET {cur}={cur}+? WHERE id=? AND {cur}+?>=0",
-                   (delta, u["id"], delta)).rowcount
-    if not n:
-        return await m.answer("У пользователя не хватает баланса для списания.")
-    new = find_user(str(u["id"]))
-    await m.answer(f"✅ Новый баланс: {fmt(new[cur], cur)}")
+    changed = db.execute(
+        f"""UPDATE users SET {currency}={currency}+?
+        WHERE id=? AND {currency}+?>=0""",
+        (delta, user["id"], delta),
+    ).rowcount
+
+    if not changed:
+        return await message.answer("Недостаточно средств для списания.")
+
+    updated = find_user(str(user["id"]))
+    await message.answer(
+        f"✅ Новый баланс: {fmt(updated[currency], currency)}"
+    )
 
 
 @admin_router.message(Command("setnick"))
-async def set_nick(m: Message, command: CommandObject):
+async def set_nick(message: Message, command: CommandObject):
     parts = (command.args or "").split(maxsplit=1)
-    if len(parts) != 2 or len(parts[1]) > 32:
-        return await m.answer("Пример: /setnick @ник НовыйНик")
-    u = find_user(parts[0])
-    if not u:
-        return await m.answer(NOT_FOUND)
-    db.execute("UPDATE users SET nick=? WHERE id=?", (parts[1], u["id"]))
-    await m.answer("✅ Ник изменён.")
+    if len(parts) != 2 or not 1 <= len(parts[1]) <= 32:
+        return await message.answer("Пример: /setnick @ник НовыйНик")
+
+    user = find_user(parts[0])
+    if not user:
+        return await message.answer(NOT_FOUND)
+
+    db.execute(
+        "UPDATE users SET nick=? WHERE id=?",
+        (parts[1], user["id"]),
+    )
+    await message.answer("✅ Ник изменён.")
 
 
-@admin_router.message(Command("banner"))
-async def banner_start(m: Message, command: CommandObject, state: FSMContext):
-    parts = (command.args or "").lower().split()
-    if not parts or parts[0] not in BANNERS or parts[1:] not in ([], ["off"]):
-        return await m.answer("Пример: /banner catalog\nРазделы: " + ", ".join(BANNERS))
-    await state.clear()
-    if parts[1:] == ["off"]:
-        db.execute("INSERT OR REPLACE INTO settings VALUES(?, 'off:')", (f"banner_{parts[0]}",))
-        return await m.answer("✅ Картинка убрана.")
-    await state.set_state(Banner.media)
-    await state.update_data(section=parts[0])
-    await m.answer("Пришли фото, гиф или видео. Отмена: /cancel")
+# -------------------- MAIN --------------------
 
-
-@admin_router.message(Banner.media, ~F.text.startswith("/"))
-async def banner_save(m: Message, state: FSMContext):
-    if m.animation:
-        value = f"animation:{m.animation.file_id}"
-    elif m.video:
-        value = f"video:{m.video.file_id}"
-    elif m.photo:
-        value = f"photo:{m.photo[-1].file_id}"
-    else:
-        return await m.answer("Нужно фото, гиф или видео (не файлом). Отмена: /cancel")
-    section = (await state.get_data())["section"]
-    db.execute("INSERT OR REPLACE INTO settings VALUES(?,?)", (f"banner_{section}", value))
-    await state.clear()
-    await m.answer("✅ Картинка сохранена.")
-
-
-# ---------- запуск ----------
 async def main():
-    logging.basicConfig(level=logging.INFO)
-    if ":" not in BOT_TOKEN:
-        raise SystemExit("Задай переменную окружения BOT_TOKEN")
+    if not BOT_TOKEN or ":" not in BOT_TOKEN:
+        raise SystemExit("Ошибка: задай корректную переменную BOT_TOKEN.")
+    if not XROCKET_TOKEN:
+        raise SystemExit(
+            "Ошибка: задай XROCKET_TOKEN в переменных окружения Bothost."
+        )
+
     init_db()
-    bot = Bot(BOT_TOKEN, default=DefaultBotProperties(parse_mode="HTML"))
-    dp = Dispatcher()
-    # общий роутер первым: /start, /cancel и оплата; админские диалоги — во втором
-    dp.include_routers(router, admin_router)
-    await bot.set_my_commands([BotCommand(command="start", description="Меню"),
-                               BotCommand(command="paysupport", description="Помощь с оплатой")])
+    bot = Bot(
+        BOT_TOKEN,
+        default=DefaultBotProperties(parse_mode="HTML"),
+    )
+    dispatcher = Dispatcher()
+    dispatcher.include_routers(router, admin_router)
+
+    await bot.set_my_commands([
+        BotCommand(command="start", description="Открыть меню"),
+        BotCommand(command="paysupport", description="Помощь с оплатой"),
+        BotCommand(command="admin", description="Админ-панель"),
+    ])
+
     watcher = asyncio.create_task(invoice_watcher(bot))
     try:
-        await dp.start_polling(bot)
+        await dispatcher.start_polling(bot)
     finally:
         watcher.cancel()
+        await bot.session.close()
+        db.close()
 
 
 if __name__ == "__main__":
