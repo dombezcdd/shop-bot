@@ -40,9 +40,9 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .sect h3 { margin: 0; font-size: 17px; letter-spacing: -.2px; }
 .sect span { color: var(--hint); font-size: 13px; }
 .tabs { display: flex; gap: 12px; overflow-x: auto; padding: 6px 16px 14px; margin: 4px -16px 0;
-  scrollbar-width: none; scroll-snap-type: x proximity; }
+  scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-left: 16px; }
 .tabs::-webkit-scrollbar { display: none; }
-.tab { flex: 0 0 auto; width: 148px; height: 168px; position: relative; scroll-snap-align: start;
+.tab { flex: 0 0 auto; width: 210px; height: 130px; position: relative; scroll-snap-align: start;
   border-radius: 22px; overflow: hidden; padding: 0; background: var(--card);
   box-shadow: 0 6px 18px rgba(0,0,0,.28); transition: transform .2s, box-shadow .2s, opacity .2s;
   opacity: .72; }
@@ -61,16 +61,20 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .pic { position: relative; overflow: hidden; }
 .pic .ph { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.85);
   font-weight: 800; font-size: 44px; text-shadow: 0 4px 18px rgba(0,0,0,.35); }
-.pic video, .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-  opacity: 0; transform: scale(1.06); transition: opacity .45s, transform .6s; }
-.pic .ready { opacity: 1; transform: none; }
+.pic video, .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+  opacity: 0; transition: opacity .45s; z-index: 0; }
+.pic img.back { object-fit: cover; filter: blur(22px) saturate(1.2); transform: scale(1.25); z-index: 0; }
+.pic .back.ready { opacity: .75; }
+.pic video.ready, .pic img.front.ready { opacity: 1; }
+.pic video, .pic img.front { z-index: 1; }
+.pic .ph { z-index: 0; }
 
 /* товары */
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 10px; }
 .card { background: transparent; border: 0; padding: 0; text-align: left; display: flex; flex-direction: column;
   gap: 9px; animation: rise .4s both; transition: transform .18s; }
 .card:active { transform: scale(.965); }
-.card .pic { aspect-ratio: 4 / 5; border-radius: 22px; box-shadow: 0 8px 22px rgba(0,0,0,.32); }
+.card .pic { aspect-ratio: 1 / 1; border-radius: 22px; box-shadow: 0 8px 22px rgba(0,0,0,.32); }
 .card .pic::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
   background: linear-gradient(to top, rgba(0,0,0,.55), transparent 42%); }
 .card .price { position: absolute; left: 10px; bottom: 10px; z-index: 2; color: #fff; font-weight: 700;
@@ -95,7 +99,7 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
   background: var(--bg); border-radius: 28px 28px 0 0; max-height: 94vh; overflow-y: auto;
   transform: translateY(105%); transition: transform .34s cubic-bezier(.2,.9,.25,1); }
 .sheet.on { transform: none; }
-.sheet .hero { height: 320px; }
+.sheet .hero { height: 280px; }
 .sheet .hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 120px; z-index: 1;
   background: linear-gradient(to top, var(--bg), transparent); }
 .sheet .inner { padding: 0 18px; margin-top: -34px; position: relative; z-index: 2; }
@@ -138,7 +142,6 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
     <button class="topup" id="topup">+ Пополнить</button>
   </div>
   <div class="balance">
-    <div class="chip">⭐<div><b id="stars">0</b><br><span>звёзды</span></div></div>
     <div class="chip">💎<div><b id="usdt">0</b><br><span id="cryptoName">USDT</span></div></div>
   </div>
 </div>
@@ -202,7 +205,10 @@ function picture(path, type, cls, name) {
       node.setAttribute("playsinline", ""); node.src = url;
       node.addEventListener("loadeddata", () => { node.classList.add("ready"); node.play().catch(() => {}); });
     } else {
-      node = document.createElement("img"); node.alt = ""; node.src = url;
+      const back = document.createElement("img"); back.alt = ""; back.src = url; back.className = "back";
+      back.addEventListener("load", () => back.classList.add("ready"));
+      box.appendChild(back);
+      node = document.createElement("img"); node.alt = ""; node.src = url; node.className = "front";
       node.addEventListener("load", () => node.classList.add("ready"));
     }
     box.appendChild(node);
@@ -213,14 +219,17 @@ function picture(path, type, cls, name) {
 function renderBalance() {
   const u = state.data.user;
   $("hello").textContent = u.nick ? "Привет, " + u.nick + "!" : "Магазин";
-  $("stars").textContent = u.stars;
   $("usdt").textContent = fmtUsdt(u.usdt);
   $("cryptoName").textContent = state.data.crypto;
 }
 
+function visible() {
+  return state.data.catalogs.map((c) => Object.assign({}, c, { products: c.products.filter((p) => p.usdt > 0) }));
+}
+
 function renderTabs() {
   const tabs = $("tabs"); tabs.replaceChildren();
-  state.data.catalogs.forEach((c) => {
+  visible().forEach((c) => {
     const tab = el("button", "tab" + (state.catalog === c.id ? " on" : ""));
     tab.appendChild(picture("/media/c/" + c.id, c.mt, "", c.name));
     const name = el("div", "name", c.name);
@@ -231,16 +240,11 @@ function renderTabs() {
   });
 }
 
-function priceText(p) {
-  const parts = [];
-  if (p.stars) parts.push(p.stars + " ⭐");
-  if (p.usdt) parts.push(fmtUsdt(p.usdt) + " " + state.data.crypto);
-  return parts.join(" · ");
-}
+function priceText(p) { return fmtUsdt(p.usdt) + " " + state.data.crypto; }
 
 function renderGrid() {
   const grid = $("grid"); grid.replaceChildren();
-  const catalog = state.data.catalogs.find((c) => c.id === state.catalog);
+  const catalog = visible().find((c) => c.id === state.catalog);
   const head = $("sect"); head.replaceChildren();
   if (catalog) { head.appendChild(el("h3", "", catalog.name)); head.appendChild(el("span", "", catalog.products.length + " шт.")); }
   if (!catalog || !catalog.products.length) {
@@ -270,7 +274,7 @@ function totalOf() { return state.currency === "stars" ? unit(state.product, "st
 
 function openProduct(p) {
   state.product = p; state.qty = 1; state.busy = false;
-  state.currency = p.stars ? "stars" : "usdt";
+  state.currency = "usdt";
   renderSheet(); $("shade").classList.add("on"); $("sheet").classList.add("on");
   haptic("warning");
 }
@@ -285,20 +289,9 @@ function renderSheet() {
   const inner = el("div", "inner");
   inner.appendChild(el("h2", "", p.name));
   const prices = el("div", "prices");
-  if (p.stars) prices.appendChild(el("span", "", p.stars + " ⭐"));
-  if (p.usdt) prices.appendChild(el("span", "", "💎 " + fmtUsdt(p.usdt) + " " + state.data.crypto));
+  prices.appendChild(el("span", "", "💎 " + fmtUsdt(p.usdt) + " " + state.data.crypto));
   inner.appendChild(prices);
   if (p.description) inner.appendChild(el("p", "desc", p.description));
-
-  if (p.stars && p.usdt) {
-    const pay = el("div", "pay");
-    [["stars", "⭐ Звёзды"], ["usdt", "💎 " + state.data.crypto]].forEach(([cur, label]) => {
-      const b = el("button", state.currency === cur ? "on" : "", label);
-      b.onclick = () => { state.currency = cur; renderSheet(); };
-      pay.appendChild(b);
-    });
-    inner.appendChild(pay);
-  }
 
   const max = limit(p);
   const qty = el("div", "qty");
@@ -353,7 +346,8 @@ async function load(quiet) {
     const data = await api("/api/shop");
     if (data.error) throw new Error("Открой магазин из Telegram");
     state.data = data;
-    if (!data.catalogs.some((c) => c.id === state.catalog)) state.catalog = data.catalogs.length ? data.catalogs[0].id : null;
+    const vis = visible();
+    if (!vis.some((c) => c.id === state.catalog)) state.catalog = vis.length ? vis[0].id : null;
     renderBalance(); renderTabs(); renderGrid();
     if (state.product) {
       const fresh = data.catalogs.flatMap((c) => c.products).find((x) => x.id === state.product.id);
