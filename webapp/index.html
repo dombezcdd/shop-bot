@@ -23,7 +23,7 @@ body { padding: 0 16px calc(24px + env(safe-area-inset-bottom)); max-width: 640p
 button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 
 /* шапка */
-.top { position: sticky; top: 0; z-index: 5; margin: 0 -16px; padding: 14px 16px 10px;
+.top { position: relative; z-index: 5; margin: 0 -16px; padding: 14px 16px 10px;
   background: linear-gradient(var(--bg) 82%, transparent); }
 .hello { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .hello h1 { margin: 0; font-size: 22px; letter-spacing: -.3px; }
@@ -42,7 +42,7 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .tabs { display: flex; gap: 12px; overflow-x: auto; padding: 6px 16px 14px; margin: 4px -16px 0;
   scrollbar-width: none; scroll-snap-type: x proximity; scroll-padding-left: 16px; }
 .tabs::-webkit-scrollbar { display: none; }
-.tab { flex: 0 0 auto; width: 210px; height: 130px; position: relative; scroll-snap-align: start;
+.tab { flex: 0 0 auto; width: 224px; height: 126px; position: relative; scroll-snap-align: start;
   border-radius: 22px; overflow: hidden; padding: 0; background: var(--card);
   box-shadow: 0 6px 18px rgba(0,0,0,.28); transition: transform .2s, box-shadow .2s, opacity .2s;
   opacity: .72; }
@@ -54,6 +54,9 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
   background: linear-gradient(to top, rgba(0,0,0,.78) 0%, rgba(0,0,0,.15) 55%, transparent 100%); }
 .tab .name { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; padding: 12px; color: #fff;
   font-weight: 700; font-size: 15px; line-height: 1.2; text-align: left; text-shadow: 0 1px 6px rgba(0,0,0,.5); }
+.tab .name.solo { font-size: 0; padding: 10px; }
+.tab .name.solo i { font-size: 11px; margin: 0; }
+.tab:has(.name.solo)::after { background: linear-gradient(to top, rgba(0,0,0,.45), transparent 40%); }
 .tab .name i { display: table; font-style: normal; font-weight: 500; font-size: 11px; margin-top: 6px;
   background: rgba(255,255,255,.2); border-radius: 99px; padding: 2px 8px; backdrop-filter: blur(6px); }
 
@@ -61,7 +64,7 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .pic { position: relative; overflow: hidden; }
 .pic .ph { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.85);
   font-weight: 800; font-size: 44px; text-shadow: 0 4px 18px rgba(0,0,0,.35); }
-.pic video, .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain;
+.pic video, .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
   opacity: 0; transition: opacity .45s; z-index: 0; }
 .pic img.back { object-fit: cover; filter: blur(22px) saturate(1.2); transform: scale(1.25); z-index: 0; }
 .pic .back.ready { opacity: .75; }
@@ -74,12 +77,13 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .card { background: transparent; border: 0; padding: 0; text-align: left; display: flex; flex-direction: column;
   gap: 9px; animation: rise .4s both; transition: transform .18s; }
 .card:active { transform: scale(.965); }
-.card .pic { aspect-ratio: 1 / 1; border-radius: 22px; box-shadow: 0 8px 22px rgba(0,0,0,.32); }
+.card .pic { aspect-ratio: 16 / 10; border-radius: 22px; box-shadow: 0 8px 22px rgba(0,0,0,.32); }
 .card .pic::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
-  background: linear-gradient(to top, rgba(0,0,0,.55), transparent 42%); }
+  background: none; }
 .card .price { position: absolute; left: 10px; bottom: 10px; z-index: 2; color: #fff; font-weight: 700;
   font-size: 13px; background: rgba(0,0,0,.45); backdrop-filter: blur(8px); border-radius: 99px; padding: 5px 11px; }
 .card .body { padding: 0 4px; }
+.card .pr { color: var(--accent); font-weight: 700; margin-top: 3px; }
 .card .title { font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2;
   -webkit-box-orient: vertical; overflow: hidden; }
 .pen { position: absolute; top: 8px; right: 8px; z-index: 5; width: 34px; height: 34px; border-radius: 50%;
@@ -103,7 +107,7 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
   background: var(--bg); border-radius: 28px 28px 0 0; max-height: 94vh; overflow-y: auto;
   transform: translateY(105%); transition: transform .34s cubic-bezier(.2,.9,.25,1); }
 .sheet.on { transform: none; }
-.sheet .hero { height: 280px; }
+.sheet .hero { height: auto; aspect-ratio: 16 / 9; min-height: 200px; }
 .sheet .hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 120px; z-index: 1;
   background: linear-gradient(to top, var(--bg), transparent); }
 .sheet .inner { padding: 0 18px; margin-top: -34px; position: relative; z-index: 2; }
@@ -211,9 +215,6 @@ function picture(path, type, cls, name) {
       node.setAttribute("playsinline", ""); node.src = url;
       node.addEventListener("loadeddata", () => { node.classList.add("ready"); node.play().catch(() => {}); });
     } else {
-      const back = document.createElement("img"); back.alt = ""; back.src = url; back.className = "back";
-      back.addEventListener("load", () => back.classList.add("ready"));
-      box.appendChild(back);
       node = document.createElement("img"); node.alt = ""; node.src = url; node.className = "front";
       node.addEventListener("load", () => node.classList.add("ready"));
     }
@@ -263,7 +264,7 @@ function renderTabs() {
     const tab = el("button", "tab" + (state.catalog === c.id ? " on" : ""));
     tab.appendChild(picture(mpath("/media/c/" + c.id), c.mt, "", c.name));
     if (state.data.admin && c.id) tab.appendChild(pencil("c", c.id, c.name));
-    const name = el("div", "name", c.name);
+    const name = el("div", "name" + (c.mt ? " solo" : ""), c.name);
     name.appendChild(el("i", "", c.products.length + " шт."));
     tab.appendChild(name);
     tab.onclick = () => { state.catalog = c.id; renderTabs(); renderGrid(); haptic("warning"); };
@@ -287,11 +288,11 @@ function renderGrid() {
     card.style.animationDelay = Math.min(i, 8) * 45 + "ms";
     const pic = picture(mpath("/media/p/" + p.id), p.mt, "", p.name);
     if (p.stock > 0 && p.stock <= 5) pic.appendChild(el("span", "badge", "Осталось " + p.stock));
-    pic.appendChild(el("span", "price", priceText(p)));
     if (state.data.admin) pic.appendChild(pencil("p", p.id, p.name));
     card.appendChild(pic);
     const body = el("div", "body");
     body.appendChild(el("div", "title", p.name));
+    body.appendChild(el("div", "pr", priceText(p)));
     card.appendChild(body);
     card.onclick = () => openProduct(p);
     grid.appendChild(card);
