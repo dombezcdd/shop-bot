@@ -2234,7 +2234,9 @@ async def web_api_shop(request):
         id=user["id"], username=user.get("username"),
         full_name=(user.get("first_name", "") + " " + user.get("last_name", "")).strip() or "User",
     ))
-    return web.json_response(web_shop(user["id"]), headers={"Cache-Control": "no-store"})
+    data = web_shop(user["id"])
+    data["admin"] = user["id"] in ({ADMIN_ID} | EXTRA_ADMINS) - {0}
+    return web.json_response(data, headers={"Cache-Control": "no-store"})
 
 
 async def web_api_media(request):
@@ -2276,6 +2278,72 @@ async def web_api_media(request):
                         headers={"Cache-Control": "private, max-age=3600"})
 
 
+MAX_UPLOAD = 20 * 1024 * 1024
+
+
+async def web_api_preview(request):
+    """Админ меняет картинку каталога или товара прямо из мини-аппа."""
+    user = web_user(request)
+    if not user:
+        return web.json_response({"ok": False, "error": "auth"}, status=401)
+    if user["id"] not in ({ADMIN_ID} | EXTRA_ADMINS) - {0}:
+        return web.json_response({"ok": False, "error": "Только для админа"}, status=403)
+
+    fields, body, content_type = {}, b"", ""
+    try:
+        reader = await request.multipart()
+        async for part in reader:
+            if part.name == "file":
+                content_type = part.headers.get("Content-Type", "")
+                while True:
+                    chunk = await part.read_chunk(256 * 1024)
+                    if not chunk:
+                        break
+                    body += chunk
+                    if len(body) > MAX_UPLOAD:
+                        return web.json_response({"ok": False, "error": "Файл больше 20 МБ"})
+            elif part.name in ("which", "id", "remove"):
+                fields[part.name] = (await part.text()).strip()
+    except Exception:
+        return web.json_response({"ok": False, "error": "Не удалось принять файл"})
+
+    which, ident = fields.get("which"), fields.get("id", "")
+    table = {"c": "catalogs", "p": "products"}.get(which)
+    if not table or not ident.isdecimal() or not db.execute(
+        f"SELECT 1 FROM {table} WHERE id=? AND active=1", (int(ident),)
+    ).fetchone():
+        return web.json_response({"ok": False, "error": "Не найдено"})
+
+    if fields.get("remove") == "1":
+        db.execute(f"UPDATE {table} SET preview='' WHERE id=?", (int(ident),))
+        return web.json_response({"ok": True})
+
+    if not body or not content_type.startswith(("image/", "video/")):
+        return web.json_response({"ok": False, "error": "Нужна картинка, гиф или видео"})
+
+    bot, chat = request.app["bot"], user["id"]
+    try:
+        if content_type == "image/gif":
+            sent = await bot.send_animation(chat, BufferedInputFile(body, "preview.gif"))
+            value = f"animation:{sent.animation.file_id}"
+        elif content_type.startswith("video/"):
+            sent = await bot.send_video(chat, BufferedInputFile(body, "preview.mp4"))
+            value = f"video:{sent.video.file_id}"
+        else:
+            sent = await bot.send_photo(chat, BufferedInputFile(body, "preview.jpg"))
+            value = f"photo:{sent.photo[-1].file_id}"
+        try:
+            await bot.delete_message(chat, sent.message_id)
+        except Exception:
+            pass
+    except Exception:
+        log.warning("Не удалось загрузить превью из мини-аппа", exc_info=True)
+        return web.json_response({"ok": False, "error": "Telegram не принял файл"})
+
+    db.execute(f"UPDATE {table} SET preview=? WHERE id=?", (value, int(ident)))
+    return web.json_response({"ok": True})
+
+
 async def web_api_buy(request):
     user = web_user(request)
     if not user:
@@ -2309,6 +2377,7 @@ async def start_web(bot: Bot):
     app.router.add_get("/api/shop", web_api_shop)
     app.router.add_get("/media/{which}/{id}", web_api_media)
     app.router.add_post("/api/buy", web_api_buy)
+    app.router.add_post("/api/preview", web_api_preview)
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", WEB_PORT).start()

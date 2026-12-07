@@ -82,6 +82,10 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .card .body { padding: 0 4px; }
 .card .title { font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2;
   -webkit-box-orient: vertical; overflow: hidden; }
+.pen { position: absolute; top: 8px; right: 8px; z-index: 5; width: 34px; height: 34px; border-radius: 50%;
+  background: rgba(0,0,0,.55); backdrop-filter: blur(6px); color: #fff; font-size: 16px; display: grid; place-items: center; }
+.pen:active { transform: scale(.9); }
+.card { position: relative; }
 .badge { position: absolute; top: 10px; left: 10px; z-index: 2; background: #ff7675; color: #fff;
   border-radius: 99px; padding: 3px 10px; font-size: 11px; font-weight: 700; }
 @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
@@ -182,6 +186,8 @@ async function api(path, options) {
 }
 
 // картинки и гифки скачиваем с подписью и показываем по готовности
+const bust = {};
+function mpath(base) { return bust[base] ? base + "?v=" + bust[base] : base; }
 async function mediaUrl(path) {
   if (!blobs.has(path)) {
     blobs.set(path, fetch(path, { headers: headers() })
@@ -216,6 +222,30 @@ function picture(path, type, cls, name) {
   return box;
 }
 
+function pickFile(which, id, name) {
+  const input = document.createElement("input");
+  input.type = "file"; input.accept = "image/*,video/*";
+  input.onchange = async () => {
+    const file = input.files[0]; if (!file) return;
+    toast("Загружаю…");
+    const form = new FormData();
+    form.append("which", which); form.append("id", String(id)); form.append("file", file);
+    try {
+      const r = await fetch("/api/preview", { method: "POST", headers: headers(), body: form });
+      const res = await r.json();
+      if (!res.ok) { haptic("error"); return toast(res.error || "Не получилось", true); }
+      bust["/media/" + which + "/" + id] = Date.now();
+      haptic("success"); toast("Картинка обновлена"); await load(true);
+    } catch (e) { toast("Ошибка сети", true); }
+  };
+  input.click();
+}
+function pencil(which, id, name) {
+  const b = el("span", "pen", "✏️"); b.setAttribute("role", "button");
+  b.onclick = (e) => { e.stopPropagation(); pickFile(which, id, name); };
+  return b;
+}
+
 function renderBalance() {
   const u = state.data.user;
   $("hello").textContent = u.nick ? "Привет, " + u.nick + "!" : "Магазин";
@@ -231,7 +261,8 @@ function renderTabs() {
   const tabs = $("tabs"); tabs.replaceChildren();
   visible().forEach((c) => {
     const tab = el("button", "tab" + (state.catalog === c.id ? " on" : ""));
-    tab.appendChild(picture("/media/c/" + c.id, c.mt, "", c.name));
+    tab.appendChild(picture(mpath("/media/c/" + c.id), c.mt, "", c.name));
+    if (state.data.admin && c.id) tab.appendChild(pencil("c", c.id, c.name));
     const name = el("div", "name", c.name);
     name.appendChild(el("i", "", c.products.length + " шт."));
     tab.appendChild(name);
@@ -254,9 +285,10 @@ function renderGrid() {
   catalog.products.forEach((p, i) => {
     const card = el("button", "card");
     card.style.animationDelay = Math.min(i, 8) * 45 + "ms";
-    const pic = picture("/media/p/" + p.id, p.mt, "", p.name);
+    const pic = picture(mpath("/media/p/" + p.id), p.mt, "", p.name);
     if (p.stock > 0 && p.stock <= 5) pic.appendChild(el("span", "badge", "Осталось " + p.stock));
     pic.appendChild(el("span", "price", priceText(p)));
+    if (state.data.admin) pic.appendChild(pencil("p", p.id, p.name));
     card.appendChild(pic);
     const body = el("div", "body");
     body.appendChild(el("div", "title", p.name));
@@ -283,9 +315,10 @@ function closeProduct() { $("shade").classList.remove("on"); $("sheet").classLis
 function renderSheet() {
   const p = state.product; if (!p) return;
   const sheet = $("sheet"); sheet.replaceChildren();
-  const pic = picture("/media/p/" + p.id, p.mt, "hero", p.name);
+  const pic = picture(mpath("/media/p/" + p.id), p.mt, "hero", p.name);
   const close = el("button", "close", "✕"); close.onclick = closeProduct; sheet.appendChild(close);
   sheet.appendChild(pic);
+  if (state.data.admin) { const pe = pencil("p", p.id, p.name); pe.style.right = "58px"; pe.style.top = "14px"; pe.style.zIndex = 4; sheet.appendChild(pe); }
   const inner = el("div", "inner");
   inner.appendChild(el("h2", "", p.name));
   const prices = el("div", "prices");
