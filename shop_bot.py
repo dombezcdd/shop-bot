@@ -42,6 +42,8 @@ from aiogram.types import (
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 XROCKET_TOKEN = os.getenv("XROCKET_TOKEN", "").strip()
+CRYPTOPAY_TOKEN = os.getenv("CRYPTOPAY_TOKEN", "").strip()  # токен Crypto Pay (@send)
+CRYPTOPAY_URL = "https://pay.crypt.bot"
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0").strip() or "0")
 EXTRA_ADMINS = {8792004325}  # дополнительные админы (числовые Telegram ID)
 ADMIN_USERNAME = "bloya"  # контакт для вопросов по оплате
@@ -315,7 +317,7 @@ def credit_invoice(invoice_id: str):
 # -------------------- XROCKET PAY --------------------
 
 async def xrocket(method: str, path: str, **kwargs) -> dict:
-    if not XROCKET_TOKEN:
+    if not (XROCKET_TOKEN or CRYPTOPAY_TOKEN):
         raise RuntimeError("Не задана переменная окружения XROCKET_TOKEN")
 
     headers = {"Authorization": f"Bearer {XROCKET_TOKEN}"}
@@ -347,7 +349,46 @@ async def xrocket(method: str, path: str, **kwargs) -> dict:
             return result
 
 
+async def cryptopay(method: str, **params) -> dict:
+    """Запрос к Crypto Pay API (Send / @send, бывший CryptoBot)."""
+    timeout = aiohttp.ClientTimeout(total=25)
+    async with aiohttp.ClientSession(
+        timeout=timeout, headers={"Crypto-Pay-API-Token": CRYPTOPAY_TOKEN}
+    ) as session:
+        async with session.post(
+            f"{CRYPTOPAY_URL}/api/{method}", json=params
+        ) as response:
+            body = await response.text()
+            try:
+                data = await response.json(content_type=None)
+            except Exception as exc:
+                raise RuntimeError(f"Send вернул не JSON: {body[:400]}") from exc
+            if not isinstance(data, dict) or not data.get("ok"):
+                raise RuntimeError(f"Send API ошибка: {body[:500]}")
+            return data["result"]
+
+
 async def create_crypto_invoice(user_id: int, amount: int):
+    if CRYPTOPAY_TOKEN:
+        result = await cryptopay(
+            "createInvoice",
+            currency_type="crypto",
+            asset=CRYPTO,
+            amount=f"{Decimal(amount) / MICRO:f}",
+            description="Пополнение баланса в магазине",
+            expires_in=3600,
+        )
+        link = result.get("bot_invoice_url") or result.get("pay_url")
+        if not result.get("invoice_id") or not link:
+            raise RuntimeError(f"Send не вернул счёт: {str(result)[:500]}")
+        invoice_id = f"cp_{result['invoice_id']}"
+        db.execute(
+            """INSERT INTO invoices(id,user_id,amount,link,created)
+            VALUES(?,?,?,?,?)""",
+            (invoice_id, user_id, amount, link, int(time.time())),
+        )
+        return invoice_id, link
+
     result = await xrocket(
         "POST",
         "/api/v1/invoices",
@@ -380,13 +421,22 @@ async def create_crypto_invoice(user_id: int, amount: int):
 
 
 async def check_invoice(bot: Bot, invoice_id: str) -> str:
-    result = await xrocket(
-        "GET",
-        "/api/v1/invoice",
-        params={"invoiceId": invoice_id},
-    )
-
-    status = result.get("status")
+    if invoice_id.startswith("cp_"):
+        if not CRYPTOPAY_TOKEN:
+            return "active"
+        items = await cryptopay("getInvoices", invoice_ids=invoice_id[3:])
+        items = items.get("items") if isinstance(items, dict) else items
+        status = (items or [{}])[0].get("status")
+        status = {"active": "active", "paid": "paid", "expired": "expired"}.get(status)
+        if not status:
+            raise RuntimeError("Send не вернул статус счёта")
+    else:
+        result = await xrocket(
+            "GET",
+            "/api/v1/invoice",
+            params={"invoiceId": invoice_id},
+        )
+        status = result.get("status")
     if not status:
         raise RuntimeError(
             f"xRocket не вернул статус счёта: {str(result)[:500]}"
@@ -1075,8 +1125,8 @@ async def topup_menu(message: Message, state: FSMContext):
         message, "topup",
         "Чем пополнить баланс?",
         reply_markup=inline_kb(
-            [("⭐ Звёздами", "t:stars")],
-            [(f"💎 Криптой ({CRYPTO}, xRocket)", "t:usdt")],
+            [(f"💎 Через Send ({CRYPTO})" if CRYPTOPAY_TOKEN
+              else f"💎 Криптой ({CRYPTO}, xRocket)", "t:usdt")],
         ),
     )
 
@@ -2263,9 +2313,9 @@ async def main():
         raise SystemExit("Ошибка: задай корректную переменную BOT_TOKEN.")
     if not ADMIN_ID:
         raise SystemExit("Ошибка: задай числовую переменную окружения ADMIN_ID.")
-    if not XROCKET_TOKEN:
+    if not (XROCKET_TOKEN or CRYPTOPAY_TOKEN):
         raise SystemExit(
-            "Ошибка: задай XROCKET_TOKEN в переменных окружения Bothost."
+            "Ошибка: задай CRYPTOPAY_TOKEN (Send) или XROCKET_TOKEN в переменных окружения Bothost."
         )
 
     os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
