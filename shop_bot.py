@@ -53,7 +53,7 @@ CRYPTO = "USDT"
 MICRO = 1_000_000
 MAX_QUANTITY = 99
 # Мини-апп: публичный https-адрес бота (домен на bothost) и порт веб-сервера
-WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+WEBAPP_URL = os.getenv("WEBAPP_URL", "https://bot-1796382317-2485-bloya.bothost.tech").strip().rstrip("/")
 WEB_PORT = int(os.getenv("PORT") or os.getenv("WEB_PORT") or "8080")
 WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
 MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
