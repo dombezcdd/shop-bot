@@ -36,59 +36,77 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .topup { background: var(--accent); color: var(--accent-text); border-radius: 14px; padding: 0 14px; font-weight: 600; }
 
 /* каталоги */
-.tabs { display: flex; gap: 10px; overflow-x: auto; padding: 4px 16px 10px; margin: 6px -16px 0;
+.sect { display: flex; align-items: baseline; justify-content: space-between; margin: 6px 0 2px; }
+.sect h3 { margin: 0; font-size: 17px; letter-spacing: -.2px; }
+.sect span { color: var(--hint); font-size: 13px; }
+.tabs { display: flex; gap: 12px; overflow-x: auto; padding: 6px 16px 14px; margin: 4px -16px 0;
   scrollbar-width: none; scroll-snap-type: x proximity; }
 .tabs::-webkit-scrollbar { display: none; }
-.tab { flex: 0 0 auto; width: 118px; scroll-snap-align: start; background: var(--card);
-  border: 2px solid transparent; border-radius: var(--radius); overflow: hidden; text-align: left;
-  transition: transform .15s, border-color .15s; }
-.tab:active { transform: scale(.97); }
-.tab.on { border-color: var(--accent); }
-.tab .pic { height: 74px; background: linear-gradient(135deg, #3b3f58, #23263a); }
-.tab .name { padding: 8px 10px 10px; font-weight: 600; font-size: 13px; line-height: 1.25;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.tab .name i { display: block; font-style: normal; font-weight: 400; color: var(--hint); font-size: 11px; margin-top: 2px; }
+.tab { flex: 0 0 auto; width: 148px; height: 168px; position: relative; scroll-snap-align: start;
+  border-radius: 22px; overflow: hidden; padding: 0; background: var(--card);
+  box-shadow: 0 6px 18px rgba(0,0,0,.28); transition: transform .2s, box-shadow .2s, opacity .2s;
+  opacity: .72; }
+.tab:active { transform: scale(.96); }
+.tab.on { opacity: 1; transform: translateY(-2px);
+  box-shadow: 0 0 0 2.5px var(--accent), 0 10px 26px rgba(0,0,0,.4); }
+.tab .pic { position: absolute; inset: 0; }
+.tab::after { content: ""; position: absolute; inset: 0; z-index: 1;
+  background: linear-gradient(to top, rgba(0,0,0,.78) 0%, rgba(0,0,0,.15) 55%, transparent 100%); }
+.tab .name { position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; padding: 12px; color: #fff;
+  font-weight: 700; font-size: 15px; line-height: 1.2; text-align: left; text-shadow: 0 1px 6px rgba(0,0,0,.5); }
+.tab .name i { display: table; font-style: normal; font-weight: 500; font-size: 11px; margin-top: 6px;
+  background: rgba(255,255,255,.2); border-radius: 99px; padding: 2px 8px; backdrop-filter: blur(6px); }
 
 /* медиа */
 .pic { position: relative; overflow: hidden; }
+.pic .ph { position: absolute; inset: 0; display: grid; place-items: center; color: rgba(255,255,255,.85);
+  font-weight: 800; font-size: 44px; text-shadow: 0 4px 18px rgba(0,0,0,.35); }
 .pic video, .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-  opacity: 0; transition: opacity .35s; }
-.pic .ready { opacity: 1; }
+  opacity: 0; transform: scale(1.06); transition: opacity .45s, transform .6s; }
+.pic .ready { opacity: 1; transform: none; }
 
 /* товары */
-.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
-  overflow: hidden; text-align: left; display: flex; flex-direction: column;
-  animation: rise .35s both; transition: transform .15s; }
-.card:active { transform: scale(.97); }
-.card .pic { aspect-ratio: 1 / 1; background: linear-gradient(135deg, #3b3f58, #23263a); }
-.card .body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 10px; }
+.card { background: transparent; border: 0; padding: 0; text-align: left; display: flex; flex-direction: column;
+  gap: 9px; animation: rise .4s both; transition: transform .18s; }
+.card:active { transform: scale(.965); }
+.card .pic { aspect-ratio: 4 / 5; border-radius: 22px; box-shadow: 0 8px 22px rgba(0,0,0,.32); }
+.card .pic::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: linear-gradient(to top, rgba(0,0,0,.55), transparent 42%); }
+.card .price { position: absolute; left: 10px; bottom: 10px; z-index: 2; color: #fff; font-weight: 700;
+  font-size: 13px; background: rgba(0,0,0,.45); backdrop-filter: blur(8px); border-radius: 99px; padding: 5px 11px; }
+.card .body { padding: 0 4px; }
 .card .title { font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2;
   -webkit-box-orient: vertical; overflow: hidden; }
-.card .price { margin-top: auto; font-weight: 700; color: var(--accent); }
-.badge { position: absolute; top: 8px; left: 8px; z-index: 2; background: rgba(0,0,0,.55);
-  color: #fff; border-radius: 99px; padding: 2px 9px; font-size: 11px; backdrop-filter: blur(6px); }
-@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+.badge { position: absolute; top: 10px; left: 10px; z-index: 2; background: #ff7675; color: #fff;
+  border-radius: 99px; padding: 3px 10px; font-size: 11px; font-weight: 700; }
+@keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 
 .empty, .error { text-align: center; color: var(--hint); padding: 56px 12px; }
 .skeleton { background: linear-gradient(90deg, var(--card) 25%, rgba(128,135,160,.18) 50%, var(--card) 75%);
-  background-size: 200% 100%; animation: shine 1.2s infinite; border-radius: var(--radius); }
+  background-size: 200% 100%; animation: shine 1.2s infinite; border-radius: 22px; }
 @keyframes shine { to { background-position: -200% 0; } }
 
 /* окно товара */
-.shade { position: fixed; inset: 0; background: rgba(0,0,0,.55); opacity: 0; pointer-events: none;
-  transition: opacity .25s; z-index: 20; }
+.shade { position: fixed; inset: 0; background: rgba(0,0,0,.6); opacity: 0; pointer-events: none;
+  transition: opacity .25s; z-index: 20; backdrop-filter: blur(3px); }
 .shade.on { opacity: 1; pointer-events: auto; }
 .sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 21; max-width: 640px; margin: 0 auto;
-  background: var(--bg); border-radius: 26px 26px 0 0; max-height: 92vh; overflow-y: auto;
-  transform: translateY(105%); transition: transform .32s cubic-bezier(.2,.9,.25,1);
-  padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+  background: var(--bg); border-radius: 28px 28px 0 0; max-height: 94vh; overflow-y: auto;
+  transform: translateY(105%); transition: transform .34s cubic-bezier(.2,.9,.25,1); }
 .sheet.on { transform: none; }
-.sheet .pic { height: 230px; background: linear-gradient(135deg, #3b3f58, #23263a); }
-.sheet .inner { padding: 16px 18px 0; }
-.sheet h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -.2px; }
-.sheet .desc { color: var(--hint); white-space: pre-wrap; margin: 0 0 14px; }
-.close { position: absolute; top: 12px; right: 12px; z-index: 3; width: 34px; height: 34px;
+.sheet .hero { height: 320px; }
+.sheet .hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 120px; z-index: 1;
+  background: linear-gradient(to top, var(--bg), transparent); }
+.sheet .inner { padding: 0 18px; margin-top: -34px; position: relative; z-index: 2; }
+.sheet h2 { margin: 0 0 8px; font-size: 24px; letter-spacing: -.4px; line-height: 1.15; }
+.prices { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.prices span { background: var(--card); border: 1px solid var(--line); border-radius: 99px; padding: 5px 12px;
+  font-weight: 700; font-size: 13px; }
+.sheet .desc { color: var(--hint); white-space: pre-wrap; margin: 0 0 16px; line-height: 1.5; }
+.bar { position: sticky; bottom: 0; z-index: 3; margin: 6px -18px 0; padding: 12px 18px calc(14px + env(safe-area-inset-bottom));
+  background: linear-gradient(transparent, var(--bg) 22%); }
+.close { position: absolute; top: 14px; right: 14px; z-index: 4; width: 34px; height: 34px;
   border-radius: 50%; background: rgba(0,0,0,.5); color: #fff; font-size: 18px; backdrop-filter: blur(6px); }
 .pay { display: flex; gap: 8px; margin-bottom: 14px; }
 .pay button { flex: 1; padding: 10px; border-radius: 12px; background: var(--card);
@@ -99,7 +117,7 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
 .stepper button { width: 38px; height: 38px; border-radius: 10px; background: transparent; font-size: 20px; }
 .stepper button:active { background: var(--line); }
 .stepper output { min-width: 38px; text-align: center; font-weight: 700; font-size: 17px; }
-.sum { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; color: var(--hint); }
+.sum { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 10px; color: var(--hint); }
 .sum b { color: var(--text); font-size: 24px; letter-spacing: -.3px; }
 .buy { width: 100%; padding: 15px; border-radius: 16px; background: var(--accent); color: var(--accent-text);
   font-weight: 700; font-size: 16px; }
@@ -125,6 +143,7 @@ button { font: inherit; color: inherit; border: 0; cursor: pointer; }
   </div>
 </div>
 <div class="tabs" id="tabs"></div>
+<div class="sect" id="sect"></div>
 <div class="grid" id="grid"></div>
 
 <div class="shade" id="shade"></div>
@@ -168,11 +187,14 @@ async function mediaUrl(path) {
   }
   return blobs.get(path);
 }
-function picture(path, type, cls) {
+function hue(str) { let h = 0; for (const c of str) h = (h * 31 + c.charCodeAt(0)) % 360; return h; }
+function picture(path, type, cls, name) {
   const box = el("div", "pic " + (cls || ""));
-  if (!type) return box;
+  const h = hue(name || path);
+  box.style.background = "linear-gradient(135deg, hsl(" + h + " 55% 42%), hsl(" + ((h + 50) % 360) + " 60% 26%))";
+  if (!type) { box.appendChild(el("div", "ph", (name || "•").trim().charAt(0).toUpperCase())); return box; }
   mediaUrl(path).then((url) => {
-    if (!url) return;
+    if (!url) { box.appendChild(el("div", "ph", (name || "•").trim().charAt(0).toUpperCase())); return; }
     let node;
     if (type === "video") {
       node = document.createElement("video");
@@ -200,7 +222,7 @@ function renderTabs() {
   const tabs = $("tabs"); tabs.replaceChildren();
   state.data.catalogs.forEach((c) => {
     const tab = el("button", "tab" + (state.catalog === c.id ? " on" : ""));
-    tab.appendChild(picture("/media/c/" + c.id, c.mt));
+    tab.appendChild(picture("/media/c/" + c.id, c.mt, "", c.name));
     const name = el("div", "name", c.name);
     name.appendChild(el("i", "", c.products.length + " шт."));
     tab.appendChild(name);
@@ -219,19 +241,21 @@ function priceText(p) {
 function renderGrid() {
   const grid = $("grid"); grid.replaceChildren();
   const catalog = state.data.catalogs.find((c) => c.id === state.catalog);
+  const head = $("sect"); head.replaceChildren();
+  if (catalog) { head.appendChild(el("h3", "", catalog.name)); head.appendChild(el("span", "", catalog.products.length + " шт.")); }
   if (!catalog || !catalog.products.length) {
     const empty = el("div", "empty", "Здесь пока пусто");
     empty.style.gridColumn = "1 / -1"; grid.appendChild(empty); return;
   }
   catalog.products.forEach((p, i) => {
     const card = el("button", "card");
-    card.style.animationDelay = Math.min(i, 8) * 40 + "ms";
-    const pic = picture("/media/p/" + p.id, p.mt);
+    card.style.animationDelay = Math.min(i, 8) * 45 + "ms";
+    const pic = picture("/media/p/" + p.id, p.mt, "", p.name);
     if (p.stock > 0 && p.stock <= 5) pic.appendChild(el("span", "badge", "Осталось " + p.stock));
+    pic.appendChild(el("span", "price", priceText(p)));
     card.appendChild(pic);
     const body = el("div", "body");
     body.appendChild(el("div", "title", p.name));
-    body.appendChild(el("div", "price", priceText(p)));
     card.appendChild(body);
     card.onclick = () => openProduct(p);
     grid.appendChild(card);
@@ -255,12 +279,16 @@ function closeProduct() { $("shade").classList.remove("on"); $("sheet").classLis
 function renderSheet() {
   const p = state.product; if (!p) return;
   const sheet = $("sheet"); sheet.replaceChildren();
-  const pic = picture("/media/p/" + p.id, p.mt);
-  const close = el("button", "close", "✕"); close.onclick = closeProduct; pic.appendChild(close);
+  const pic = picture("/media/p/" + p.id, p.mt, "hero", p.name);
+  const close = el("button", "close", "✕"); close.onclick = closeProduct; sheet.appendChild(close);
   sheet.appendChild(pic);
   const inner = el("div", "inner");
   inner.appendChild(el("h2", "", p.name));
-  inner.appendChild(el("p", "desc", p.description || ""));
+  const prices = el("div", "prices");
+  if (p.stars) prices.appendChild(el("span", "", p.stars + " ⭐"));
+  if (p.usdt) prices.appendChild(el("span", "", "💎 " + fmtUsdt(p.usdt) + " " + state.data.crypto));
+  inner.appendChild(prices);
+  if (p.description) inner.appendChild(el("p", "desc", p.description));
 
   if (p.stars && p.usdt) {
     const pay = el("div", "pay");
@@ -283,15 +311,17 @@ function renderSheet() {
 
   const total = totalOf();
   const enough = balanceOf(state.currency) * (state.currency === "usdt" ? 1e6 : 1) >= total;
+  const bar = el("div", "bar");
   const sum = el("div", "sum"); sum.appendChild(el("span", "", "Итого"));
   sum.appendChild(el("b", "", state.currency === "stars" ? total + " ⭐" : fmtUsdt(total / 1e6) + " " + state.data.crypto));
-  inner.appendChild(sum);
-  if (!enough) inner.appendChild(el("div", "warn", "Не хватает средств, пополни баланс"));
+  bar.appendChild(sum);
+  if (!enough) bar.appendChild(el("div", "warn", "Не хватает средств, пополни баланс"));
 
   const buy = el("button", "buy", enough ? "Купить" : "Пополнить баланс");
   buy.disabled = state.busy;
   buy.onclick = enough ? purchase : topUp;
-  inner.appendChild(buy);
+  bar.appendChild(buy);
+  inner.appendChild(bar);
   sheet.appendChild(inner);
 }
 
