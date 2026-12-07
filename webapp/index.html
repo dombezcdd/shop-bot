@@ -1,0 +1,349 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover">
+<title>Магазин</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root {
+  --bg: var(--tg-theme-bg-color, #0f1117);
+  --card: var(--tg-theme-secondary-bg-color, #1a1d27);
+  --text: var(--tg-theme-text-color, #f2f3f7);
+  --hint: var(--tg-theme-hint-color, #8d93a6);
+  --accent: var(--tg-theme-button-color, #6c5ce7);
+  --accent-text: var(--tg-theme-button-text-color, #ffffff);
+  --line: rgba(128, 135, 160, .22);
+  --radius: 18px;
+}
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body { margin: 0; background: var(--bg); color: var(--text);
+  font: 15px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+body { padding: 0 16px calc(24px + env(safe-area-inset-bottom)); max-width: 640px; margin: 0 auto; }
+button { font: inherit; color: inherit; border: 0; cursor: pointer; }
+
+/* шапка */
+.top { position: sticky; top: 0; z-index: 5; margin: 0 -16px; padding: 14px 16px 10px;
+  background: linear-gradient(var(--bg) 82%, transparent); }
+.hello { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.hello h1 { margin: 0; font-size: 22px; letter-spacing: -.3px; }
+.hello small { display: block; color: var(--hint); font-size: 13px; margin-top: 2px; }
+.balance { display: flex; gap: 8px; margin-top: 12px; }
+.chip { flex: 1; background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  padding: 9px 12px; display: flex; align-items: center; gap: 8px; }
+.chip b { font-size: 16px; }
+.chip span { color: var(--hint); font-size: 12px; }
+.topup { background: var(--accent); color: var(--accent-text); border-radius: 14px; padding: 0 14px; font-weight: 600; }
+
+/* каталоги */
+.tabs { display: flex; gap: 10px; overflow-x: auto; padding: 4px 16px 10px; margin: 6px -16px 0;
+  scrollbar-width: none; scroll-snap-type: x proximity; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { flex: 0 0 auto; width: 118px; scroll-snap-align: start; background: var(--card);
+  border: 2px solid transparent; border-radius: var(--radius); overflow: hidden; text-align: left;
+  transition: transform .15s, border-color .15s; }
+.tab:active { transform: scale(.97); }
+.tab.on { border-color: var(--accent); }
+.tab .pic { height: 74px; background: linear-gradient(135deg, #3b3f58, #23263a); }
+.tab .name { padding: 8px 10px 10px; font-weight: 600; font-size: 13px; line-height: 1.25;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.tab .name i { display: block; font-style: normal; font-weight: 400; color: var(--hint); font-size: 11px; margin-top: 2px; }
+
+/* медиа */
+.pic { position: relative; overflow: hidden; }
+.pic video, .pic img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
+  opacity: 0; transition: opacity .35s; }
+.pic .ready { opacity: 1; }
+
+/* товары */
+.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 8px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius);
+  overflow: hidden; text-align: left; display: flex; flex-direction: column;
+  animation: rise .35s both; transition: transform .15s; }
+.card:active { transform: scale(.97); }
+.card .pic { aspect-ratio: 1 / 1; background: linear-gradient(135deg, #3b3f58, #23263a); }
+.card .body { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 4px; flex: 1; }
+.card .title { font-weight: 600; line-height: 1.25; display: -webkit-box; -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical; overflow: hidden; }
+.card .price { margin-top: auto; font-weight: 700; color: var(--accent); }
+.badge { position: absolute; top: 8px; left: 8px; z-index: 2; background: rgba(0,0,0,.55);
+  color: #fff; border-radius: 99px; padding: 2px 9px; font-size: 11px; backdrop-filter: blur(6px); }
+@keyframes rise { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
+
+.empty, .error { text-align: center; color: var(--hint); padding: 56px 12px; }
+.skeleton { background: linear-gradient(90deg, var(--card) 25%, rgba(128,135,160,.18) 50%, var(--card) 75%);
+  background-size: 200% 100%; animation: shine 1.2s infinite; border-radius: var(--radius); }
+@keyframes shine { to { background-position: -200% 0; } }
+
+/* окно товара */
+.shade { position: fixed; inset: 0; background: rgba(0,0,0,.55); opacity: 0; pointer-events: none;
+  transition: opacity .25s; z-index: 20; }
+.shade.on { opacity: 1; pointer-events: auto; }
+.sheet { position: fixed; left: 0; right: 0; bottom: 0; z-index: 21; max-width: 640px; margin: 0 auto;
+  background: var(--bg); border-radius: 26px 26px 0 0; max-height: 92vh; overflow-y: auto;
+  transform: translateY(105%); transition: transform .32s cubic-bezier(.2,.9,.25,1);
+  padding-bottom: calc(18px + env(safe-area-inset-bottom)); }
+.sheet.on { transform: none; }
+.sheet .pic { height: 230px; background: linear-gradient(135deg, #3b3f58, #23263a); }
+.sheet .inner { padding: 16px 18px 0; }
+.sheet h2 { margin: 0 0 6px; font-size: 21px; letter-spacing: -.2px; }
+.sheet .desc { color: var(--hint); white-space: pre-wrap; margin: 0 0 14px; }
+.close { position: absolute; top: 12px; right: 12px; z-index: 3; width: 34px; height: 34px;
+  border-radius: 50%; background: rgba(0,0,0,.5); color: #fff; font-size: 18px; backdrop-filter: blur(6px); }
+.pay { display: flex; gap: 8px; margin-bottom: 14px; }
+.pay button { flex: 1; padding: 10px; border-radius: 12px; background: var(--card);
+  border: 2px solid transparent; font-weight: 600; }
+.pay button.on { border-color: var(--accent); }
+.qty { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+.stepper { display: flex; align-items: center; gap: 4px; background: var(--card); border-radius: 14px; padding: 4px; }
+.stepper button { width: 38px; height: 38px; border-radius: 10px; background: transparent; font-size: 20px; }
+.stepper button:active { background: var(--line); }
+.stepper output { min-width: 38px; text-align: center; font-weight: 700; font-size: 17px; }
+.sum { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 14px; color: var(--hint); }
+.sum b { color: var(--text); font-size: 24px; letter-spacing: -.3px; }
+.buy { width: 100%; padding: 15px; border-radius: 16px; background: var(--accent); color: var(--accent-text);
+  font-weight: 700; font-size: 16px; }
+.buy:disabled { opacity: .55; }
+.warn { color: #ff7675; font-size: 13px; text-align: center; margin: -6px 0 10px; }
+
+.toast { position: fixed; left: 50%; bottom: calc(24px + env(safe-area-inset-bottom)); z-index: 40;
+  transform: translate(-50%, 30px); opacity: 0; background: #20c997; color: #05140f; font-weight: 600;
+  padding: 12px 18px; border-radius: 14px; transition: .3s; max-width: 90vw; text-align: center; }
+.toast.on { transform: translate(-50%, 0); opacity: 1; }
+.toast.bad { background: #ff7675; color: #1c0505; }
+</style>
+</head>
+<body>
+<div class="top">
+  <div class="hello">
+    <div><h1 id="hello">Магазин</h1><small>Выбирай и покупай прямо здесь</small></div>
+    <button class="topup" id="topup">+ Пополнить</button>
+  </div>
+  <div class="balance">
+    <div class="chip">⭐<div><b id="stars">0</b><br><span>звёзды</span></div></div>
+    <div class="chip">💎<div><b id="usdt">0</b><br><span id="cryptoName">USDT</span></div></div>
+  </div>
+</div>
+<div class="tabs" id="tabs"></div>
+<div class="grid" id="grid"></div>
+
+<div class="shade" id="shade"></div>
+<div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
+<div class="toast" id="toast"></div>
+
+<script>
+const tg = window.Telegram && Telegram.WebApp;
+if (tg) { tg.ready(); tg.expand(); try { tg.setHeaderColor("bg_color"); } catch (e) {} }
+const $ = (id) => document.getElementById(id);
+const state = { data: null, catalog: null, product: null, currency: "stars", qty: 1, busy: false };
+const blobs = new Map();
+
+function el(tag, cls, text) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+function haptic(kind) { try { tg.HapticFeedback.notificationOccurred(kind); } catch (e) {} }
+function fmtUsdt(v) { return (+v.toFixed(6)).toString(); }
+function fmt(value, currency) { return currency === "stars" ? value + " ⭐" : fmtUsdt(value) + " " + (state.data ? state.data.crypto : "USDT"); }
+function toast(text, bad) {
+  const t = $("toast"); t.textContent = text; t.className = "toast on" + (bad ? " bad" : "");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => { t.className = "toast"; }, 2600);
+}
+function headers() { return { "X-Init-Data": tg ? tg.initData : "" }; }
+
+async function api(path, options) {
+  const response = await fetch(path, Object.assign({ headers: headers() }, options));
+  if (response.status === 401) throw new Error("Открой магазин из Telegram");
+  return response.json();
+}
+
+// картинки и гифки скачиваем с подписью и показываем по готовности
+async function mediaUrl(path) {
+  if (!blobs.has(path)) {
+    blobs.set(path, fetch(path, { headers: headers() })
+      .then((r) => (r.ok ? r.blob() : Promise.reject()))
+      .then((b) => URL.createObjectURL(b)).catch(() => null));
+  }
+  return blobs.get(path);
+}
+function picture(path, type, cls) {
+  const box = el("div", "pic " + (cls || ""));
+  if (!type) return box;
+  mediaUrl(path).then((url) => {
+    if (!url) return;
+    let node;
+    if (type === "video") {
+      node = document.createElement("video");
+      node.muted = true; node.loop = true; node.autoplay = true; node.playsInline = true;
+      node.setAttribute("playsinline", ""); node.src = url;
+      node.addEventListener("loadeddata", () => { node.classList.add("ready"); node.play().catch(() => {}); });
+    } else {
+      node = document.createElement("img"); node.alt = ""; node.src = url;
+      node.addEventListener("load", () => node.classList.add("ready"));
+    }
+    box.appendChild(node);
+  });
+  return box;
+}
+
+function renderBalance() {
+  const u = state.data.user;
+  $("hello").textContent = u.nick ? "Привет, " + u.nick + "!" : "Магазин";
+  $("stars").textContent = u.stars;
+  $("usdt").textContent = fmtUsdt(u.usdt);
+  $("cryptoName").textContent = state.data.crypto;
+}
+
+function renderTabs() {
+  const tabs = $("tabs"); tabs.replaceChildren();
+  state.data.catalogs.forEach((c) => {
+    const tab = el("button", "tab" + (state.catalog === c.id ? " on" : ""));
+    tab.appendChild(picture("/media/c/" + c.id, c.mt));
+    const name = el("div", "name", c.name);
+    name.appendChild(el("i", "", c.products.length + " шт."));
+    tab.appendChild(name);
+    tab.onclick = () => { state.catalog = c.id; renderTabs(); renderGrid(); haptic("warning"); };
+    tabs.appendChild(tab);
+  });
+}
+
+function priceText(p) {
+  const parts = [];
+  if (p.stars) parts.push(p.stars + " ⭐");
+  if (p.usdt) parts.push(fmtUsdt(p.usdt) + " " + state.data.crypto);
+  return parts.join(" · ");
+}
+
+function renderGrid() {
+  const grid = $("grid"); grid.replaceChildren();
+  const catalog = state.data.catalogs.find((c) => c.id === state.catalog);
+  if (!catalog || !catalog.products.length) {
+    const empty = el("div", "empty", "Здесь пока пусто");
+    empty.style.gridColumn = "1 / -1"; grid.appendChild(empty); return;
+  }
+  catalog.products.forEach((p, i) => {
+    const card = el("button", "card");
+    card.style.animationDelay = Math.min(i, 8) * 40 + "ms";
+    const pic = picture("/media/p/" + p.id, p.mt);
+    if (p.stock > 0 && p.stock <= 5) pic.appendChild(el("span", "badge", "Осталось " + p.stock));
+    card.appendChild(pic);
+    const body = el("div", "body");
+    body.appendChild(el("div", "title", p.name));
+    body.appendChild(el("div", "price", priceText(p)));
+    card.appendChild(body);
+    card.onclick = () => openProduct(p);
+    grid.appendChild(card);
+  });
+}
+
+function limit(p) { return Math.min(p.stock > 0 ? p.stock : state.data.max_quantity, state.data.max_quantity); }
+function unit(p, currency) { return currency === "stars" ? p.stars : p.usdt; }
+function balanceOf(currency) { return currency === "stars" ? state.data.user.stars : state.data.user.usdt; }
+function totalOf() { return state.currency === "stars" ? unit(state.product, "stars") * state.qty
+  : Math.round(unit(state.product, "usdt") * 1e6) * state.qty; }
+
+function openProduct(p) {
+  state.product = p; state.qty = 1; state.busy = false;
+  state.currency = p.stars ? "stars" : "usdt";
+  renderSheet(); $("shade").classList.add("on"); $("sheet").classList.add("on");
+  haptic("warning");
+}
+function closeProduct() { $("shade").classList.remove("on"); $("sheet").classList.remove("on"); state.product = null; }
+
+function renderSheet() {
+  const p = state.product; if (!p) return;
+  const sheet = $("sheet"); sheet.replaceChildren();
+  const pic = picture("/media/p/" + p.id, p.mt);
+  const close = el("button", "close", "✕"); close.onclick = closeProduct; pic.appendChild(close);
+  sheet.appendChild(pic);
+  const inner = el("div", "inner");
+  inner.appendChild(el("h2", "", p.name));
+  inner.appendChild(el("p", "desc", p.description || ""));
+
+  if (p.stars && p.usdt) {
+    const pay = el("div", "pay");
+    [["stars", "⭐ Звёзды"], ["usdt", "💎 " + state.data.crypto]].forEach(([cur, label]) => {
+      const b = el("button", state.currency === cur ? "on" : "", label);
+      b.onclick = () => { state.currency = cur; renderSheet(); };
+      pay.appendChild(b);
+    });
+    inner.appendChild(pay);
+  }
+
+  const max = limit(p);
+  const qty = el("div", "qty");
+  qty.appendChild(el("span", "", "Количество" + (p.stock > 0 ? " (в наличии " + p.stock + ")" : "")));
+  const stepper = el("div", "stepper");
+  const minus = el("button", "", "−"), plus = el("button", "", "+"), out = el("output", "", String(state.qty));
+  minus.onclick = () => { if (state.qty > 1) { state.qty--; renderSheet(); } };
+  plus.onclick = () => { if (state.qty < max) { state.qty++; renderSheet(); } else haptic("error"); };
+  stepper.append(minus, out, plus); qty.appendChild(stepper); inner.appendChild(qty);
+
+  const total = totalOf();
+  const enough = balanceOf(state.currency) * (state.currency === "usdt" ? 1e6 : 1) >= total;
+  const sum = el("div", "sum"); sum.appendChild(el("span", "", "Итого"));
+  sum.appendChild(el("b", "", state.currency === "stars" ? total + " ⭐" : fmtUsdt(total / 1e6) + " " + state.data.crypto));
+  inner.appendChild(sum);
+  if (!enough) inner.appendChild(el("div", "warn", "Не хватает средств, пополни баланс"));
+
+  const buy = el("button", "buy", enough ? "Купить" : "Пополнить баланс");
+  buy.disabled = state.busy;
+  buy.onclick = enough ? purchase : topUp;
+  inner.appendChild(buy);
+  sheet.appendChild(inner);
+}
+
+function topUp() { if (tg) tg.close(); }
+
+async function purchase() {
+  if (state.busy) return;
+  const p = state.product, total = totalOf(), qty = state.qty, currency = state.currency;
+  const text = "Купить «" + p.name + "» × " + qty + " за " +
+    (currency === "stars" ? total + " ⭐" : fmtUsdt(total / 1e6) + " " + state.data.crypto) + "?";
+  const go = async () => {
+    state.busy = true; renderSheet();
+    try {
+      const result = await api("/api/buy", { method: "POST",
+        headers: Object.assign({ "Content-Type": "application/json" }, headers()),
+        body: JSON.stringify({ product_id: p.id, quantity: qty, currency, total }) });
+      if (!result.ok) { haptic("error"); toast(result.error || "Не получилось купить", true); await load(true); return; }
+      state.data.user = result.user;
+      haptic("success"); toast("Готово! Товар отправлен в чат с ботом");
+      closeProduct(); await load(true);
+    } catch (e) { toast(e.message || "Ошибка сети", true); }
+    finally { state.busy = false; if (state.product) renderSheet(); }
+  };
+  if (tg && tg.showConfirm) tg.showConfirm(text, (ok) => { if (ok) go(); }); else go();
+}
+
+async function load(quiet) {
+  try {
+    const data = await api("/api/shop");
+    if (data.error) throw new Error("Открой магазин из Telegram");
+    state.data = data;
+    if (!data.catalogs.some((c) => c.id === state.catalog)) state.catalog = data.catalogs.length ? data.catalogs[0].id : null;
+    renderBalance(); renderTabs(); renderGrid();
+    if (state.product) {
+      const fresh = data.catalogs.flatMap((c) => c.products).find((x) => x.id === state.product.id);
+      if (fresh) { state.product = fresh; state.qty = Math.min(state.qty, limit(fresh)); renderSheet(); } else closeProduct();
+    }
+  } catch (e) {
+    if (quiet) return;
+    $("tabs").replaceChildren(); const grid = $("grid"); grid.replaceChildren();
+    const err = el("div", "error", e.message || "Не получилось загрузить магазин");
+    err.style.gridColumn = "1 / -1"; grid.appendChild(err);
+  }
+}
+
+$("shade").onclick = closeProduct;
+$("topup").onclick = topUp;
+(function skeleton() {
+  const grid = $("grid");
+  for (let i = 0; i < 4; i++) { const s = el("div", "skeleton"); s.style.height = "210px"; grid.appendChild(s); }
+})();
+load();
+</script>
+</body>
+</html>

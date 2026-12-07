@@ -13,21 +13,26 @@ import hmac
 import html
 import io
 import ipaddress
+import json
+import types
 import logging
 import os
 import sqlite3
 import time
 import uuid
 from decimal import Decimal, InvalidOperation
+from urllib.parse import parse_qsl
 
 import aiohttp
+from aiohttp import web
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    BotCommand, BufferedInputFile, CallbackQuery, FSInputFile, InputMediaAnimation, InputMediaPhoto,
+    BotCommand, BufferedInputFile, CallbackQuery, FSInputFile, MenuButtonWebApp,
+    WebAppInfo, InputMediaAnimation, InputMediaPhoto,
     InputMediaVideo, KeyboardButton, LabeledPrice, Message,
     PreCheckoutQuery, ReplyKeyboardMarkup,
     BotCommandScopeDefault, BotCommandScopeChat,
@@ -47,6 +52,10 @@ XROCKET_URL = "https://pay.api.xrocket.exchange"
 CRYPTO = "USDT"
 MICRO = 1_000_000
 MAX_QUANTITY = 99
+# Мини-апп: публичный https-адрес бота (домен на bothost) и порт веб-сервера
+WEBAPP_URL = os.getenv("WEBAPP_URL", "").strip().rstrip("/")
+WEB_PORT = int(os.getenv("PORT") or os.getenv("WEB_PORT") or "8080")
+WEBAPP_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "webapp")
 MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
 # раздел -> файл баннера из папки media (можно заменить командой /banner)
 BANNERS = {"menu": None, "catalog": "catalog.mp4", "profile": "balance.mp4",
@@ -440,7 +449,9 @@ def inline_kb(*rows):
                 InlineKeyboardButton(
                     text=label,
                     **(
-                        {"url": destination}
+                        {"web_app": WebAppInfo(url=destination[7:])}
+                        if destination.startswith("webapp:")
+                        else {"url": destination}
                         if destination.startswith("https://")
                         else {"callback_data": destination}
                     ),
@@ -723,6 +734,8 @@ def catalog_card(index: int):
     catalog_id, name, preview = items[index]
     amount = count_products(catalog_id)
     rows = [[(f"📂 Открыть ({amount})", f"co:{catalog_id}:0")]]
+    if WEBAPP_URL:
+        rows.append([("✨ Открыть магазин", f"webapp:{WEBAPP_URL}/")])
     if total > 1:
         rows.append([
             ("◀️", f"ct:{(index - 1) % total}"),
@@ -874,6 +887,33 @@ async def deliver(bot: Bot, user_id: int, product, quantity: int = 1):
         raise RuntimeError("Неизвестный тип товара")
 
 
+async def after_purchase(bot: Bot, tg_user, order_id, product_id, currency, quantity, total):
+    """Выдаёт товар покупателю и сообщает админу. Общий код бота и мини-аппа."""
+    product = db.execute(
+        "SELECT * FROM products WHERE id=?", (product_id,)
+    ).fetchone()
+    try:
+        await deliver(bot, tg_user.id, product, quantity)
+    except Exception:
+        log.exception("Не удалось выдать товар после заказа #%s", order_id)
+        await bot.send_message(
+            tg_user.id,
+            "Покупка сохранена, но автоматическая выдача не удалась. "
+            "Напиши администратору.",
+        )
+    if ADMIN_ID:
+        who = f"@{tg_user.username}" if tg_user.username else str(tg_user.id)
+        try:
+            await bot.send_message(
+                ADMIN_ID,
+                f"🛒 Заказ #{order_id}: {who} купил "
+                f"«{product['name']}» × {quantity} за {fmt(total, currency)}",
+                parse_mode=None,
+            )
+        except Exception:
+            log.exception("Не удалось уведомить администратора")
+
+
 def quantity_view(product, currency: str, quantity: int, balance: int):
     """(медиа, текст, кнопки) выбора количества."""
     unit = product[f"price_{currency}"]
@@ -969,35 +1009,9 @@ async def do_buy(callback: CallbackQuery):
         pass
 
     await callback.answer("Оплачено ✅")
-    product = db.execute(
-        "SELECT * FROM products WHERE id=?", (product_id,)
-    ).fetchone()
-
-    try:
-        await deliver(callback.bot, callback.from_user.id, product, quantity)
-    except Exception:
-        log.exception("Не удалось выдать товар после заказа #%s", order_id)
-        await callback.bot.send_message(
-            callback.from_user.id,
-            "Покупка сохранена, но автоматическая выдача не удалась. "
-            "Напиши администратору.",
-        )
-
-    if ADMIN_ID:
-        who = (
-            f"@{callback.from_user.username}"
-            if callback.from_user.username
-            else str(callback.from_user.id)
-        )
-        try:
-            await callback.bot.send_message(
-                ADMIN_ID,
-                f"🛒 Заказ #{order_id}: {who} купил "
-                f"«{product['name']}» × {quantity} за {fmt(total, currency)}",
-                parse_mode=None,
-            )
-        except Exception:
-            log.exception("Не удалось уведомить администратора")
+    await after_purchase(
+        callback.bot, callback.from_user, order_id, product_id, currency, quantity, total
+    )
 
 
 @router.message(F.text == "📦 Мои покупки")
@@ -2061,6 +2075,187 @@ async def pars_revoke(message: Message, command: CommandObject):
     await message.answer("✅ Доступ закрыт." if changed else "Такого пользователя нет.")
 
 
+# -------------------- MINI APP (веб-сервер) --------------------
+
+media_cache: dict = {}  # file_id -> (content-type, байты), чтобы не качать каждый раз
+MEDIA_CACHE_LIMIT = 64
+
+
+def check_init_data(init_data: str):
+    """Проверяет подпись Telegram и возвращает данные пользователя или None."""
+    try:
+        pairs = dict(parse_qsl(init_data, keep_blank_values=True, strict_parsing=True))
+        received = pairs.pop("hash", "")
+        check = "\n".join(f"{k}={v}" for k, v in sorted(pairs.items()))
+        secret = hmac.new(b"WebAppData", BOT_TOKEN.encode(), hashlib.sha256).digest()
+        calculated = hmac.new(secret, check.encode(), hashlib.sha256).hexdigest()
+        if not received or not hmac.compare_digest(calculated, received):
+            return None
+        if time.time() - int(pairs.get("auth_date", "0")) > 86400:
+            return None
+        user = json.loads(pairs["user"])
+        return user if isinstance(user.get("id"), int) else None
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def web_user(request):
+    return check_init_data(request.headers.get("X-Init-Data", ""))
+
+
+def web_resolve(preview: str):
+    """('local', путь) или (тип, file_id) для превью; None, если картинки нет."""
+    if not preview:
+        row = db.execute("SELECT value FROM settings WHERE key='banner_catalog'").fetchone()
+        if row and row["value"].startswith("off:"):
+            return None
+        preview = row["value"] if row else ""
+    kind, _, file_id = preview.partition(":")
+    if kind in ("animation", "photo", "video") and file_id:
+        return kind, file_id
+    path = os.path.join(MEDIA_DIR, BANNERS["catalog"] or "")
+    return ("local", path) if BANNERS["catalog"] and os.path.isfile(path) else None
+
+
+def media_type(resolved) -> str:
+    if not resolved:
+        return ""
+    return "image" if resolved[0] == "photo" else "video"
+
+
+def web_shop(user_id: int) -> dict:
+    user = db.execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
+    catalogs = []
+    for catalog_id, name, preview in shop_catalogs():
+        where, args = products_filter(catalog_id)
+        products = db.execute(
+            f"SELECT * FROM products WHERE {where} ORDER BY id DESC LIMIT 200", args
+        ).fetchall()
+        catalogs.append({
+            "id": catalog_id, "name": name,
+            "mt": media_type(web_resolve(preview)),
+            "products": [{
+                "id": p["id"], "name": p["name"], "description": p["description"],
+                "stars": p["price_stars"], "usdt": p["price_usdt"] / MICRO,
+                "stock": p["stock"],
+                "mt": media_type(web_resolve(
+                    p["preview"] or (get_catalog(p["category_id"]) or {"preview": ""})["preview"]
+                )),
+            } for p in products],
+        })
+    return {
+        "user": {"nick": user["nick"] if user else "", "stars": user["stars"] if user else 0,
+                 "usdt": (user["usdt"] if user else 0) / MICRO},
+        "catalogs": catalogs, "max_quantity": MAX_QUANTITY, "crypto": CRYPTO,
+    }
+
+
+async def web_index(request):
+    return web.FileResponse(os.path.join(WEBAPP_DIR, "index.html"),
+                            headers={"Cache-Control": "no-cache"})
+
+
+async def web_api_shop(request):
+    user = web_user(request)
+    if not user:
+        return web.json_response({"error": "auth"}, status=401)
+    touch_user(types.SimpleNamespace(
+        id=user["id"], username=user.get("username"),
+        full_name=(user.get("first_name", "") + " " + user.get("last_name", "")).strip() or "User",
+    ))
+    return web.json_response(web_shop(user["id"]), headers={"Cache-Control": "no-store"})
+
+
+async def web_api_media(request):
+    if not web_user(request):
+        return web.Response(status=401)
+    which, ident = request.match_info["which"], request.match_info["id"]
+    if not ident.isdecimal() or which not in ("c", "p"):
+        return web.Response(status=404)
+    ident = int(ident)
+    if which == "c":
+        row = get_catalog(ident) if ident else None
+        preview = row["preview"] if row else ""
+    else:
+        row = db.execute("SELECT * FROM products WHERE id=? AND active=1", (ident,)).fetchone()
+        if not row:
+            return web.Response(status=404)
+        catalog_row = get_catalog(row["category_id"])
+        preview = row["preview"] or (catalog_row["preview"] if catalog_row else "")
+    resolved = web_resolve(preview)
+    if not resolved:
+        return web.Response(status=404)
+    if resolved[0] == "local":
+        return web.FileResponse(resolved[1], headers={"Cache-Control": "private, max-age=3600"})
+    kind, file_id = resolved
+    if file_id not in media_cache:
+        bot = request.app["bot"]
+        try:
+            info = await bot.get_file(file_id)
+            buffer = io.BytesIO()
+            await bot.download_file(info.file_path, destination=buffer)
+        except Exception:
+            log.warning("Не удалось скачать превью", exc_info=True)
+            return web.Response(status=404)
+        if len(media_cache) >= MEDIA_CACHE_LIMIT:
+            media_cache.pop(next(iter(media_cache)))
+        media_cache[file_id] = ("image/jpeg" if kind == "photo" else "video/mp4", buffer.getvalue())
+    content_type, body = media_cache[file_id]
+    return web.Response(body=body, content_type=content_type,
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+
+async def web_api_buy(request):
+    user = web_user(request)
+    if not user:
+        return web.json_response({"ok": False, "error": "Открой магазин из Telegram"}, status=401)
+    try:
+        data = await request.json()
+        product_id, quantity, total = int(data["product_id"]), int(data["quantity"]), int(data["total"])
+        currency = data["currency"]
+        if currency not in ("stars", "usdt"):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        return web.json_response({"ok": False, "error": "Некорректные данные"}, status=400)
+    tg_user = types.SimpleNamespace(
+        id=user["id"], username=user.get("username"),
+        full_name=(user.get("first_name", "") + " " + user.get("last_name", "")).strip() or "User",
+    )
+    touch_user(tg_user)
+    order_id, error = buy(tg_user.id, product_id, currency, total, quantity)
+    if error:
+        return web.json_response({"ok": False, "error": error})
+    await after_purchase(request.app["bot"], tg_user, order_id, product_id, currency, quantity, total)
+    payload = web_shop(tg_user.id)
+    return web.json_response({"ok": True, "user": payload["user"]})
+
+
+async def start_web(bot: Bot):
+    app = web.Application()
+    app["bot"] = bot
+    app.router.add_get("/", web_index)
+    app.router.add_get("/health", lambda request: web.Response(text="ok"))
+    app.router.add_get("/api/shop", web_api_shop)
+    app.router.add_get("/media/{which}/{id}", web_api_media)
+    app.router.add_post("/api/buy", web_api_buy)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "0.0.0.0", WEB_PORT).start()
+    log.info("Мини-апп: %s (порт %s)", WEBAPP_URL, WEB_PORT)
+    return runner
+
+
+@router.message(Command("shop"))
+async def open_shop(message: Message):
+    touch_user(message.from_user)
+    if not WEBAPP_URL:
+        return await message.answer("Магазин-приложение пока не подключено. Используй меню ниже.")
+    await message.answer(
+        "✨ Открой магазин кнопкой ниже:",
+        reply_markup=inline_kb([("🛍 Открыть магазин", f"webapp:{WEBAPP_URL}/")]),
+    )
+
+
 # -------------------- MAIN --------------------
 
 async def main():
@@ -2088,6 +2283,7 @@ async def main():
     await bot.set_my_commands(
         [
             BotCommand(command="start", description="Открыть меню"),
+            BotCommand(command="shop", description="Открыть магазин"),
             BotCommand(command="paysupport", description="Помощь с оплатой"),
         ],
         scope=BotCommandScopeDefault(),
@@ -2113,10 +2309,21 @@ async def main():
         except Exception as exc:  # админ ещё не нажимал /start
             log.warning("Меню команд для %s не установлено: %s", admin_id, exc)
 
+    runner = None
+    if WEBAPP_URL:
+        try:
+            runner = await start_web(bot)
+            await bot.set_chat_menu_button(menu_button=MenuButtonWebApp(
+                text="Магазин", web_app=WebAppInfo(url=WEBAPP_URL + "/")))
+        except Exception:
+            log.exception("Мини-апп не запустился, бот работает без него")
+
     watcher = asyncio.create_task(invoice_watcher(bot))
     try:
         await dispatcher.start_polling(bot)
     finally:
+        if runner:
+            await runner.cleanup()
         watcher.cancel()
         await bot.session.close()
         db.close()
