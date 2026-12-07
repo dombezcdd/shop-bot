@@ -46,6 +46,7 @@ DB_PATH = os.getenv("DB_PATH") or os.path.join(DATA_DIR, "shop.db")
 XROCKET_URL = "https://pay.api.xrocket.exchange"
 CRYPTO = "USDT"
 MICRO = 1_000_000
+MAX_QUANTITY = 99
 MEDIA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "media")
 # раздел -> файл баннера из папки media (можно заменить командой /banner)
 BANNERS = {"menu": None, "catalog": "catalog.mp4", "profile": "balance.mp4",
@@ -139,6 +140,9 @@ def migrate_db():
         db.execute("ALTER TABLE products ADD COLUMN category_id INTEGER NOT NULL DEFAULT 0")
     if "preview" not in columns:
         db.execute("ALTER TABLE products ADD COLUMN preview TEXT NOT NULL DEFAULT ''")
+    order_columns = {row[1] for row in db.execute("PRAGMA table_info(orders)")}
+    if "quantity" not in order_columns:
+        db.execute("ALTER TABLE orders ADD COLUMN quantity INTEGER NOT NULL DEFAULT 1")
 
 
 def touch_user(tg_user):
@@ -208,8 +212,11 @@ NOT_FOUND = "Пользователь не найден. Сначала он д�
 
 # -------------------- BALANCE / ORDERS --------------------
 
-def buy(user_id: int, product_id: int, currency: str, shown_price: int):
+def buy(user_id: int, product_id: int, currency: str, shown_total: int, quantity: int = 1):
+    """Покупка нескольких штук одним заказом. shown_total — сумма, которую видел покупатель."""
     column = {"stars": "stars", "usdt": "usdt"}[currency]
+    if not 1 <= quantity <= MAX_QUANTITY:
+        return None, "Некорректное количество."
     db.execute("BEGIN IMMEDIATE")
     try:
         product = db.execute(
@@ -218,26 +225,28 @@ def buy(user_id: int, product_id: int, currency: str, shown_price: int):
 
         if not product or product["stock"] == 0:
             reason = "Товар закончился или удалён."
-        elif product[f"price_{column}"] != shown_price:
+        elif 0 < product["stock"] < quantity:
+            reason = f"В наличии только {product['stock']} шт."
+        elif product[f"price_{column}"] * quantity != shown_total or not shown_total:
             reason = "Цена изменилась. Открой товар заново."
         else:
             paid = db.execute(
                 f"""UPDATE users SET {column}={column}-?
                 WHERE id=? AND {column}>=?""",
-                (shown_price, user_id, shown_price),
+                (shown_total, user_id, shown_total),
             ).rowcount
 
             if paid:
                 if product["stock"] > 0:
                     db.execute(
-                        "UPDATE products SET stock=stock-1 WHERE id=? AND stock>0",
-                        (product_id,),
+                        "UPDATE products SET stock=stock-? WHERE id=? AND stock>=?",
+                        (quantity, product_id, quantity),
                     )
                 order_id = db.execute(
                     """INSERT INTO orders
-                    (user_id,product_id,currency,price,created)
-                    VALUES(?,?,?,?,?)""",
-                    (user_id, product_id, currency, shown_price, int(time.time())),
+                    (user_id,product_id,currency,price,created,quantity)
+                    VALUES(?,?,?,?,?,?)""",
+                    (user_id, product_id, currency, shown_total, int(time.time()), quantity),
                 ).lastrowid
                 db.execute("COMMIT")
                 return order_id, None
@@ -828,17 +837,20 @@ async def product_card(callback: CallbackQuery):
         description = description[:750] + "…"
     stock_text = "∞" if product["stock"] < 0 else str(product["stock"])
     text = (
-        f"<b>{html.escape(product['name'])}</b>\n\n"
-        f"{html.escape(description)}\n\n"
-        f"💵 Цена: {price_line(product)}\n"
+        f"✨ <b>{html.escape(product['name'])}</b>\n"
+        "━━━━━━━━━━━━━━\n"
+        f"{html.escape(description)}\n"
+        "━━━━━━━━━━━━━━\n"
+        f"💵 <b>{price_line(product)}</b>\n"
         f"📦 В наличии: {stock_text}"
     )
     await show_card(callback, media, text, inline_kb(*rows))
     await callback.answer()
 
 
-async def deliver(bot: Bot, user_id: int, product):
-    caption = f"📦 {product['name']}\n\n{product['content']}"
+async def deliver(bot: Bot, user_id: int, product, quantity: int = 1):
+    amount = f" × {quantity}" if quantity > 1 else ""
+    caption = f"📦 {product['name']}{amount}\n\n{product['content']}"
     if product["kind"] == "text":
         await bot.send_message(
             user_id, caption[:4096], parse_mode=None
@@ -862,32 +874,83 @@ async def deliver(bot: Bot, user_id: int, product):
         raise RuntimeError("Неизвестный тип товара")
 
 
+def quantity_view(product, currency: str, quantity: int, balance: int):
+    """(медиа, текст, кнопки) выбора количества."""
+    unit = product[f"price_{currency}"]
+    limit = product["stock"] if product["stock"] > 0 else MAX_QUANTITY
+    limit = min(limit, MAX_QUANTITY)
+    quantity = max(1, min(quantity, limit))
+    pid = product["id"]
+
+    def step(label, delta):
+        return (label, f"q:{pid}:{currency}:{max(1, min(quantity + delta, limit))}")
+
+    total = unit * quantity
+    enough = balance >= total
+    rows = [
+        [step("➖", -1), (f"{quantity} шт", "ct:noop"), step("➕", 1)],
+        [step("−5", -5), step("+5", 5), step("+10", 10), (f"Макс {limit}", f"q:{pid}:{currency}:{limit}")],
+        [(f"✅ Купить за {fmt(total, currency)}", f"y:{pid}:{currency}:{quantity}:{total}")],
+        [("⬅️ Назад", f"p:{pid}")],
+    ]
+    text = (
+        f"🛒 <b>{html.escape(product['name'])}</b>\n"
+        "━━━━━━━━━━━━━━\n"
+        f"Цена за шт: {fmt(unit, currency)}\n"
+        f"Количество: <b>{quantity}</b>\n"
+        f"Итого: <b>{fmt(total, currency)}</b>\n"
+        "━━━━━━━━━━━━━━\n"
+        f"Твой баланс: {fmt(balance, currency)}"
+        + ("" if enough else "\n⚠️ Не хватает средств, пополни баланс")
+    )
+    catalog_row = get_catalog(product["category_id"])
+    preview = product["preview"] or (catalog_row["preview"] if catalog_row else "")
+    return pick_media(preview), text, inline_kb(*rows)
+
+
+async def show_quantity(callback: CallbackQuery, product_id: int, currency: str, quantity: int):
+    product = db.execute(
+        "SELECT * FROM products WHERE id=? AND active=1", (product_id,)
+    ).fetchone()
+    if not product or product["stock"] == 0 or not product[f"price_{currency}"]:
+        return await callback.answer("Товара больше нет", show_alert=True)
+    user = touch_user(callback.from_user)
+    await show_card(callback, *quantity_view(product, currency, quantity, user[currency]))
+    await callback.answer()
+
+
 @router.callback_query(F.data.startswith("b:"))
-async def confirm_buy(callback: CallbackQuery):
+async def choose_quantity(callback: CallbackQuery):
     try:
-        _, product_id, currency, price = callback.data.split(":")
+        _, product_id, currency, _price = callback.data.split(":")
         if currency not in ("stars", "usdt"):
             raise ValueError
-        int(product_id)
-        int(price)
+        product_id = int(product_id)
     except ValueError:
         return await callback.answer("Некорректные данные", show_alert=True)
+    await show_quantity(callback, product_id, currency, 1)
 
-    await callback.bot.send_message(
-        callback.from_user.id,
-        f"Подтвердить покупку за {fmt(int(price), currency)}?",
-        reply_markup=inline_kb(
-            [("✅ Да, купить", f"y:{product_id}:{currency}:{price}")]
-        ),
-    )
-    await callback.answer()
+
+@router.callback_query(F.data.startswith("q:"))
+async def change_quantity(callback: CallbackQuery):
+    try:
+        _, product_id, currency, quantity = callback.data.split(":")
+        if currency not in ("stars", "usdt"):
+            raise ValueError
+        product_id, quantity = int(product_id), int(quantity)
+    except ValueError:
+        return await callback.answer("Некорректные данные", show_alert=True)
+    await show_quantity(callback, product_id, currency, quantity)
 
 
 @router.callback_query(F.data.startswith("y:"))
 async def do_buy(callback: CallbackQuery):
     try:
-        _, product_id, currency, price = callback.data.split(":")
-        product_id, price = int(product_id), int(price)
+        parts = callback.data.split(":")
+        if len(parts) == 4:  # старые кнопки: y:товар:валюта:цена
+            parts.insert(3, "1")
+        _, product_id, currency, quantity, total = parts
+        product_id, quantity, total = int(product_id), int(quantity), int(total)
         if currency not in ("stars", "usdt"):
             raise ValueError
     except ValueError:
@@ -895,7 +958,7 @@ async def do_buy(callback: CallbackQuery):
 
     touch_user(callback.from_user)
     order_id, error = buy(
-        callback.from_user.id, product_id, currency, price
+        callback.from_user.id, product_id, currency, total, quantity
     )
     if error:
         return await callback.answer(error, show_alert=True)
@@ -911,7 +974,7 @@ async def do_buy(callback: CallbackQuery):
     ).fetchone()
 
     try:
-        await deliver(callback.bot, callback.from_user.id, product)
+        await deliver(callback.bot, callback.from_user.id, product, quantity)
     except Exception:
         log.exception("Не удалось выдать товар после заказа #%s", order_id)
         await callback.bot.send_message(
@@ -930,7 +993,7 @@ async def do_buy(callback: CallbackQuery):
             await callback.bot.send_message(
                 ADMIN_ID,
                 f"🛒 Заказ #{order_id}: {who} купил "
-                f"«{product['name']}» за {fmt(price, currency)}",
+                f"«{product['name']}» × {quantity} за {fmt(total, currency)}",
                 parse_mode=None,
             )
         except Exception:
@@ -941,7 +1004,7 @@ async def do_buy(callback: CallbackQuery):
 async def my_orders(message: Message, state: FSMContext):
     await state.clear()
     orders = db.execute(
-        """SELECT o.id, p.name FROM orders o
+        """SELECT o.id, p.name, o.quantity FROM orders o
         JOIN products p ON p.id=o.product_id
         WHERE o.user_id=? ORDER BY o.id DESC LIMIT 30""",
         (message.from_user.id,),
@@ -955,7 +1018,8 @@ async def my_orders(message: Message, state: FSMContext):
         "Нажми на заказ, чтобы получить товар повторно:",
         reply_markup=inline_kb(
             *[
-                [(f"#{row['id']} {row['name']}", f"o:{row['id']}")]
+                [(f"#{row['id']} {row['name']}" + (f" × {row['quantity']}" if row["quantity"] > 1 else ""),
+                  f"o:{row['id']}")]
                 for row in orders
             ]
         ),
@@ -970,7 +1034,7 @@ async def resend_order(callback: CallbackQuery):
         return await callback.answer("Некорректный заказ", show_alert=True)
 
     product = db.execute(
-        """SELECT p.* FROM orders o
+        """SELECT p.*, o.quantity AS order_quantity FROM orders o
         JOIN products p ON p.id=o.product_id
         WHERE o.id=? AND o.user_id=?""",
         (order_id, callback.from_user.id),
@@ -980,7 +1044,7 @@ async def resend_order(callback: CallbackQuery):
         return await callback.answer("Заказ не найден", show_alert=True)
 
     try:
-        await deliver(callback.bot, callback.from_user.id, product)
+        await deliver(callback.bot, callback.from_user.id, product, product["order_quantity"])
         await callback.answer("Товар отправлен")
     except Exception:
         log.exception("Ошибка повторной выдачи заказа #%s", order_id)
