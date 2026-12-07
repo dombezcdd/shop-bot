@@ -8,7 +8,11 @@
 """
 
 import asyncio
+import hashlib
+import hmac
 import html
+import io
+import ipaddress
 import logging
 import os
 import sqlite3
@@ -23,7 +27,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
-    BotCommand, CallbackQuery, FSInputFile, InputMediaAnimation, InputMediaPhoto,
+    BotCommand, BufferedInputFile, CallbackQuery, FSInputFile, InputMediaAnimation, InputMediaPhoto,
     InputMediaVideo, KeyboardButton, LabeledPrice, Message,
     PreCheckoutQuery, ReplyKeyboardMarkup,
     BotCommandScopeDefault, BotCommandScopeChat,
@@ -456,6 +460,11 @@ class CatalogForm(StatesGroup):
 
 class EditProduct(StatesGroup):
     value = State()
+
+
+class Pars(StatesGroup):
+    password = State()
+    wait = State()
 
 
 class Preview(StatesGroup):
@@ -1117,6 +1126,11 @@ async def admin_help(message: Message):
         "/delcat ID — удалить (товары уйдут в «Разное»)\n\n"
         "<b>Товары</b>\n"
         "/edit — изменить товар: каталог → товар → кнопки\n"
+        "\n<b>Проверка прокси</b>\n"
+        "/parspass пароль — пароль для клиентов\n"
+        "/parsusers — кто получил доступ\n"
+        "/parsrevoke ID — забрать доступ\n"
+        "/pars — открыть панель\n"
         "/add — добавить товар\n"
         "/rename ID название — изменить название\n"
         "/preview ID — превью товара\n"
@@ -1767,6 +1781,222 @@ async def banner_save(message: Message, state: FSMContext):
     await message.answer("✅ Гифка сохранена.")
 
 
+# -------------------- PROXY CHECKER (/pars) --------------------
+
+PARS_MAX_PROXIES = 1000
+PARS_MAX_FILE = 1_000_000  # байт
+PARS_TIMEOUT = 10  # секунд на один прокси
+PARS_CONCURRENCY = 50
+PARS_TEST_URL = "http://api.ipify.org"
+PARS_BLOCKED = [ipaddress.ip_network(n) for n in (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16",
+    "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/3",
+)]
+pars_attempts: dict = {}  # user_id -> (число ошибок, время блокировки)
+pars_running: set = set()  # у кого сейчас идёт проверка
+pars_slots = asyncio.Semaphore(PARS_CONCURRENCY)
+
+
+def pars_hash(password: str) -> str:
+    return hashlib.sha256(("pars:" + password).encode()).hexdigest()
+
+
+def has_pars_access(user_id: int) -> bool:
+    if user_id in ({ADMIN_ID} | EXTRA_ADMINS):
+        return True
+    return db.execute(
+        "SELECT 1 FROM settings WHERE key=?", (f"pars_user_{user_id}",)
+    ).fetchone() is not None
+
+
+def parse_proxies(text: str):
+    """(список прокси ip:port[:user:pass], число плохих строк)."""
+    good, seen, bad = [], set(), 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        parts = line.split(":")
+        try:
+            if len(parts) not in (2, 4):
+                raise ValueError
+            ip = ipaddress.ip_address(parts[0])
+            port = int(parts[1])
+            if not 1 <= port <= 65535 or ip.version != 4:
+                raise ValueError
+            if any(ip in net for net in PARS_BLOCKED):
+                raise ValueError  # не проверяем внутренние адреса
+            if len(parts) == 4 and not (parts[2] and parts[3]):
+                raise ValueError
+        except ValueError:
+            bad += 1
+            continue
+        if line not in seen:
+            seen.add(line)
+            good.append(line)
+    return good, bad
+
+
+async def check_proxy(line: str):
+    """(прокси, True/False, миллисекунды). Только HTTP-прокси."""
+    parts = line.split(":")
+    auth = f"{parts[2]}:{parts[3]}@" if len(parts) == 4 else ""
+    url = f"http://{auth}{parts[0]}:{parts[1]}"
+    started = time.monotonic()
+    async with pars_slots:
+        try:
+            timeout = aiohttp.ClientTimeout(total=PARS_TIMEOUT)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(PARS_TEST_URL, proxy=url) as response:
+                    answer = (await response.text()).strip()
+                    ok = response.status == 200 and bool(answer)
+        except Exception:
+            ok = False
+    return line, ok, int((time.monotonic() - started) * 1000)
+
+
+PARS_HELP = (
+    "🔎 <b>Проверка прокси</b>\n\n"
+    "Пришли файл .txt (или сообщение) с прокси, по одному в строке:\n"
+    "<code>ip:port:логин:пароль</code> или <code>ip:port</code>\n\n"
+    f"До {PARS_MAX_PROXIES} штук. Проверяются HTTP-прокси.\n"
+    "Выход: /cancel"
+)
+
+
+async def open_pars(message: Message, state: FSMContext):
+    await state.clear()
+    await state.set_state(Pars.wait)
+    await message.answer(PARS_HELP)
+
+
+@router.message(Command("pars"))
+async def pars_start(message: Message, state: FSMContext):
+    touch_user(message.from_user)
+    if has_pars_access(message.from_user.id):
+        return await open_pars(message, state)
+    if not db.execute("SELECT 1 FROM settings WHERE key='pars_password'").fetchone():
+        return await message.answer("Панель пока закрыта.")
+    await state.clear()
+    await state.set_state(Pars.password)
+    await message.answer("Введи пароль. Отмена: /cancel")
+
+
+@router.message(Pars.password, F.text, ~F.text.startswith("/"))
+async def pars_password(message: Message, state: FSMContext):
+    user_id = message.from_user.id
+    fails, until = pars_attempts.get(user_id, (0, 0))
+    if until > time.time():
+        return await message.answer("Слишком много попыток. Подожди 10 минут.")
+    row = db.execute("SELECT value FROM settings WHERE key='pars_password'").fetchone()
+    entered = pars_hash(message.text.strip())
+    try:
+        await message.delete()  # пароль не должен оставаться в чате
+    except Exception:
+        pass
+    if row and hmac.compare_digest(entered, row["value"]):
+        pars_attempts.pop(user_id, None)
+        db.execute("INSERT OR REPLACE INTO settings VALUES(?, ?)",
+                   (f"pars_user_{user_id}", str(int(time.time()))))
+        who = f"@{message.from_user.username}" if message.from_user.username else str(user_id)
+        if ADMIN_ID:
+            try:
+                await message.bot.send_message(
+                    ADMIN_ID, f"🔎 {who} получил доступ к панели проверки прокси",
+                    parse_mode=None)
+            except Exception:
+                pass
+        return await open_pars(message, state)
+    fails += 1
+    pars_attempts[user_id] = (fails, time.time() + 600 if fails >= 5 else 0)
+    await message.answer("Неверный пароль.")
+
+
+@router.message(Pars.wait)
+async def pars_receive(message: Message, state: FSMContext):
+    user_id = message.from_user.id
+    if not has_pars_access(user_id):
+        await state.clear()
+        return await message.answer("Доступ закрыт.")
+    if message.text and message.text.startswith("/"):
+        return await message.answer("Пришли прокси или /cancel")
+    if user_id in pars_running:
+        return await message.answer("Предыдущая проверка ещё идёт, дождись результата.")
+    if message.document:
+        if (message.document.file_size or 0) > PARS_MAX_FILE:
+            return await message.answer("Файл слишком большой (до 1 МБ).")
+        buffer = io.BytesIO()
+        await message.bot.download(message.document, destination=buffer)
+        text = buffer.getvalue().decode("utf-8", errors="ignore")
+    elif message.text:
+        text = message.text
+    else:
+        return await message.answer("Нужен файл .txt или текст с прокси.")
+
+    proxies, bad = parse_proxies(text)
+    if not proxies:
+        return await message.answer(
+            "Не нашёл прокси в нужном формате.\n" + "Пример: 1.2.3.4:8080:логин:пароль")
+    if len(proxies) > PARS_MAX_PROXIES:
+        return await message.answer(f"Слишком много: максимум {PARS_MAX_PROXIES} за раз.")
+
+    pars_running.add(user_id)
+    await message.answer(
+        f"⏳ Проверяю {len(proxies)} прокси"
+        + (f" (пропущено строк с ошибкой: {bad})" if bad else "")
+        + ". Это займёт пару минут, пришлю результат.")
+    try:
+        results = await asyncio.gather(*(check_proxy(p) for p in proxies))
+    finally:
+        pars_running.discard(user_id)
+    working = sorted((r for r in results if r[1]), key=lambda r: r[2])
+    report = (
+        "📊 Результат проверки\n\n"
+        f"Проверено: {len(results)}\nРабочих: {len(working)}\n"
+        f"Нерабочих: {len(results) - len(working)}\n"
+        + (f"Самый быстрый: {working[0][2]} мс" if working else "")
+    )
+    await message.answer(report)
+    if working:
+        data = "\n".join(r[0] for r in working).encode()
+        await message.answer_document(BufferedInputFile(data, "working_proxies.txt"),
+                                      caption="Рабочие прокси, от быстрых к медленным")
+    await state.clear()
+
+
+@admin_router.message(Command("parspass"))
+async def set_pars_password(message: Message, command: CommandObject):
+    password = (command.args or "").strip()
+    try:
+        await message.delete()
+    except Exception:
+        pass
+    if len(password) < 6:
+        return await message.answer("Пример: /parspass МойПароль123 (минимум 6 символов)")
+    db.execute("INSERT OR REPLACE INTO settings VALUES('pars_password', ?)", (pars_hash(password),))
+    await message.answer("✅ Пароль для клиентов установлен. Твоё сообщение с ним удалено.")
+
+
+@admin_router.message(Command("parsusers"))
+async def pars_users(message: Message):
+    rows = db.execute(
+        """SELECT u.id, u.username, u.nick FROM settings s
+        LEFT JOIN users u ON s.key='pars_user_'||u.id
+        WHERE s.key LIKE 'pars_user_%'"""
+    ).fetchall()
+    lines = [f"{r['id']} @{r['username'] or '-'} {r['nick'] or ''}" for r in rows if r["id"]]
+    await message.answer(("\n".join(lines) or "Никто пока не заходил.")[:4096], parse_mode=None)
+
+
+@admin_router.message(Command("parsrevoke"))
+async def pars_revoke(message: Message, command: CommandObject):
+    value = (command.args or "").strip()
+    if not value.isdecimal():
+        return await message.answer("Пример: /parsrevoke 123456 (ID из /parsusers)")
+    changed = db.execute("DELETE FROM settings WHERE key=?", (f"pars_user_{int(value)}",)).rowcount
+    await message.answer("✅ Доступ закрыт." if changed else "Такого пользователя нет.")
+
+
 # -------------------- MAIN --------------------
 
 async def main():
@@ -1811,6 +2041,7 @@ async def main():
                     BotCommand(command="cats", description="Список каталогов"),
                     BotCommand(command="add", description="Добавить товар"),
                     BotCommand(command="edit", description="Изменить товар"),
+                    BotCommand(command="pars", description="Проверка прокси"),
                     BotCommand(command="list", description="Список товаров"),
                 ],
                 scope=BotCommandScopeChat(chat_id=admin_id),
