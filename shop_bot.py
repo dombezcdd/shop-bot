@@ -368,8 +368,8 @@ async def cryptopay(method: str, **params) -> dict:
             return data["result"]
 
 
-async def create_crypto_invoice(user_id: int, amount: int):
-    if CRYPTOPAY_TOKEN:
+async def create_crypto_invoice(user_id: int, amount: int, provider: str = "xrocket"):
+    if provider == "send" and CRYPTOPAY_TOKEN:
         result = await cryptopay(
             "createInvoice",
             currency_type="crypto",
@@ -1125,8 +1125,9 @@ async def topup_menu(message: Message, state: FSMContext):
         message, "topup",
         "Чем пополнить баланс?",
         reply_markup=inline_kb(
-            [(f"💎 Через Send ({CRYPTO})" if CRYPTOPAY_TOKEN
-              else f"💎 Криптой ({CRYPTO}, xRocket)", "t:usdt")],
+            *([[(f"💎 Через Send ({CRYPTO})", "t:send")]] if CRYPTOPAY_TOKEN else []),
+            *([[(f"🚀 Через xRocket ({CRYPTO})", "t:usdt")]]
+              if XROCKET_TOKEN or not CRYPTOPAY_TOKEN else []),
         ),
     )
 
@@ -1134,11 +1135,14 @@ async def topup_menu(message: Message, state: FSMContext):
 @router.callback_query(F.data.startswith("t:"))
 async def topup_choose(callback: CallbackQuery, state: FSMContext):
     currency = callback.data[2:]
+    provider = "send" if currency == "send" else "xrocket"
+    if currency == "send":
+        currency = "usdt"
     if currency not in ("stars", "usdt"):
         return await callback.answer("Неизвестный способ оплаты", show_alert=True)
 
     await state.set_state(TopUp.amount)
-    await state.update_data(currency=currency)
+    await state.update_data(currency=currency, provider=provider)
     hint = (
         "звёзд (целое число от 1 до 10000)"
         if currency == "stars"
@@ -1179,10 +1183,10 @@ async def topup_amount(message: Message, state: FSMContext):
 
     try:
         invoice_id, link = await create_crypto_invoice(
-            message.from_user.id, amount
+            message.from_user.id, amount, data.get("provider", "xrocket")
         )
     except Exception:
-        log.exception("Не удалось создать xRocket invoice")
+        log.exception("Не удалось создать счёт")
         return await message.answer(
             "Не получилось создать счёт. Попробуй позже. "
             "Если ошибка повторяется, обратись к администратору."
