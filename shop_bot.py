@@ -1442,6 +1442,8 @@ def edit_list(catalog_id: int, page: int):
             (f"{page + 1} / {pages}", "ct:noop"),
             ("▶️", f"ec:{catalog_id}:{(page + 1) % pages}"),
         ])
+    if catalog_id:
+        rows.append([("🖼 Сменить картинку каталога", f"ecp:{catalog_id}")])
     rows.append([("⬅️ К каталогам", "el")])
     text = "✏️ Выбери товар:" if products else "В этом каталоге нет товаров. /add"
     return text, inline_kb(*rows)
@@ -1499,6 +1501,21 @@ async def edit_open_catalog(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     _, catalog_id, page = callback.data.split(":")
     await show_edit(callback, edit_list(int(catalog_id), int(page)))
+
+
+@admin_router.callback_query(F.data.startswith("ecp:"))
+async def edit_catalog_preview(callback: CallbackQuery, state: FSMContext):
+    catalog_id = int(callback.data[4:])
+    if not db.execute("SELECT 1 FROM catalogs WHERE id=? AND active=1", (catalog_id,)).fetchone():
+        return await callback.answer("Каталог не найден", show_alert=True)
+    await state.clear()
+    await state.set_state(Preview.media)
+    await state.update_data(table="catalogs", item_id=catalog_id)
+    await callback.bot.send_message(
+        callback.from_user.id,
+        "Пришли новую гифку, фото или видео для каталога. Убрать: /skip\nОтмена: /cancel",
+    )
+    await callback.answer()
 
 
 @admin_router.callback_query(F.data.startswith("ep:"))
