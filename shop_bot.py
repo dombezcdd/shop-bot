@@ -317,7 +317,7 @@ def credit_invoice(invoice_id: str):
 # -------------------- XROCKET PAY --------------------
 
 async def xrocket(method: str, path: str, **kwargs) -> dict:
-    if not (XROCKET_TOKEN or CRYPTOPAY_TOKEN):
+    if not XROCKET_TOKEN:
         raise RuntimeError("Не задана переменная окружения XROCKET_TOKEN")
 
     headers = {"Authorization": f"Bearer {XROCKET_TOKEN}"}
