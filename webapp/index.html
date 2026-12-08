@@ -19,6 +19,9 @@
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; background: var(--bg); color: var(--text);
   font: 15px/1.35 -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", Roboto, sans-serif; }
+body::before { content: ""; position: fixed; inset: 0; z-index: -1; pointer-events: none;
+  background: radial-gradient(110% 55% at 8% -8%, rgba(247,209,84,.16), transparent 58%),
+              radial-gradient(90% 45% at 105% 4%, rgba(124,92,255,.14), transparent 62%); }
 body { padding: 0 16px calc(28px + env(safe-area-inset-bottom)); max-width: 640px; margin: 0 auto; }
 button, input, select { font: inherit; color: inherit; border: 0; background: none; }
 button { cursor: pointer; }
@@ -29,21 +32,29 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .logo { width: 46px; height: 46px; border-radius: 15px; background: var(--accent); color: var(--accent-text);
   display: grid; place-items: center; box-shadow: 0 6px 22px rgba(247, 209, 84, .28); }
 .logo svg { width: 24px; height: 24px; }
-.top h1 { margin: 0; font-size: 28px; letter-spacing: -.6px; flex: 1; }
+.top h1 { margin: 0; font-size: 30px; letter-spacing: -.8px; flex: 1; }
 .top h1 small { display: block; font-size: 12px; letter-spacing: 0; color: var(--hint); font-weight: 500; margin-top: 1px; }
-.bal { display: flex; align-items: center; gap: 8px; height: 46px; padding: 0 16px; border-radius: 99px;
-  border: 1px solid var(--line); background: var(--card); font-weight: 700; }
-.bal span { font-size: 17px; }
-.bal i { font-style: normal; width: 24px; height: 24px; border-radius: 50%; background: var(--accent);
-  color: var(--accent-text); display: grid; place-items: center; font-size: 18px; line-height: 1; margin-right: -8px; }
+.wallet { position: relative; overflow: hidden; display: flex; align-items: center; gap: 14px; padding: 18px 18px;
+  margin-bottom: 14px; border-radius: 26px; border: 1px solid rgba(247,209,84,.3);
+  background: linear-gradient(135deg, rgba(247,209,84,.20), rgba(247,209,84,.04) 55%, rgba(124,92,255,.10)); }
+.wallet::before { content: ""; position: absolute; right: -40px; top: -60px; width: 170px; height: 170px; border-radius: 50%;
+  background: radial-gradient(circle, rgba(247,209,84,.35), transparent 68%); pointer-events: none; }
+.wallet .w { flex: 1; min-width: 0; position: relative; }
+.wallet small { color: rgba(255,255,255,.62); font-size: 13px; letter-spacing: .3px; }
+.wallet b { display: block; font-size: 32px; letter-spacing: -1px; margin-top: 2px; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wallet b em { font-style: normal; font-size: 16px; color: var(--accent); letter-spacing: 0; margin-left: 6px; }
+.wallet button { position: relative; padding: 13px 18px; border-radius: 16px; background: var(--accent); color: var(--accent-text);
+  font-weight: 800; box-shadow: 0 8px 22px rgba(247,209,84,.3); transition: transform .15s; }
+.wallet button:active { transform: scale(.94); }
 
 /* фильтры */
-.seg { display: flex; padding: 5px; border-radius: 22px; background: var(--card); border: 1px solid var(--line);
+.seg { display: flex; padding: 5px; border-radius: 22px; background: rgba(255,255,255,.04); border: 1px solid var(--line); backdrop-filter: blur(12px);
   gap: 4px; overflow-x: auto; scrollbar-width: none; }
 .seg::-webkit-scrollbar { display: none; }
 .seg button { flex: 1 0 auto; padding: 13px 18px; border-radius: 17px; font-weight: 700; color: var(--hint);
   white-space: nowrap; transition: background .2s, color .2s; }
-.seg button.on { background: var(--accent); color: var(--accent-text); }
+.seg button.on { background: var(--accent); color: var(--accent-text); box-shadow: 0 6px 18px rgba(247,209,84,.28); }
 .filters { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 12px 0 18px; }
 .fc { position: relative; display: flex; align-items: center; gap: 12px; padding: 14px 14px; text-align: left;
   border-radius: 20px; background: var(--card); border: 1px solid var(--line); min-width: 0; transition: .2s; }
@@ -76,10 +87,13 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 
 /* товары */
 .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
-.card { position: relative; background: var(--card); border: 1px solid var(--line); border-radius: 26px;
+.card { position: relative; border: 1px solid transparent; border-radius: 26px;
+  background: linear-gradient(var(--card), var(--card)) padding-box, linear-gradient(160deg, rgba(247,209,84,.38), rgba(255,255,255,.06) 42%, rgba(255,255,255,.04)) border-box;
   padding: 8px 8px 10px; display: flex; flex-direction: column; text-align: left;
   animation: rise .4s both; transition: transform .15s; }
 .card:active { transform: scale(.97); }
+.card .pic img, .card .pic video { transition: opacity .45s, transform .5s cubic-bezier(.2,.8,.2,1); }
+.card:active .pic img, .card:active .pic video { transform: scale(1.06); }
 .card .pic { aspect-ratio: 1 / 1; border-radius: 19px; }
 .round { position: absolute; z-index: 3; width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center;
   background: rgba(30, 30, 32, .62); backdrop-filter: blur(10px); color: #fff; }
@@ -94,8 +108,12 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .card .title { font-weight: 700; font-size: 18px; letter-spacing: -.3px; margin: 11px 6px 0; line-height: 1.2;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .card .num { color: var(--hint); font-size: 15px; margin: 3px 6px 0; }
-.card .price { margin: 12px 0 0; padding: 12px 6px; border-radius: 17px; background: var(--accent); color: var(--accent-text);
+.card .price { position: relative; overflow: hidden; margin: 12px 0 0; padding: 12px 6px; border-radius: 17px; background: var(--accent); color: var(--accent-text);
   font-weight: 800; font-size: 17px; text-align: center; letter-spacing: -.2px; }
+.card .price::after { content: ""; position: absolute; top: 0; bottom: 0; width: 50%; left: -60%;
+  background: linear-gradient(100deg, transparent, rgba(255,255,255,.55), transparent); transform: skewX(-18deg);
+  animation: sheen 4.5s ease-in-out infinite; }
+@keyframes sheen { 0%, 62% { left: -60%; } 100% { left: 130%; } }
 .card .spacer { flex: 1; }
 @keyframes rise { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
 
@@ -112,6 +130,8 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
   background: var(--bg); border-radius: 28px 28px 0 0; max-height: 94vh; overflow-y: auto;
   transform: translateY(105%); transition: transform .34s cubic-bezier(.2,.9,.25,1); border: 1px solid var(--line); border-bottom: 0; }
 .sheet.on { transform: none; }
+.sheet::before { content: ""; position: sticky; top: 8px; display: block; width: 44px; height: 5px; border-radius: 3px;
+  background: rgba(255,255,255,.55); margin: 8px auto -13px; z-index: 6; backdrop-filter: blur(4px); }
 .sheet .hero { aspect-ratio: 16 / 10; min-height: 200px; }
 .sheet .hero::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 110px; z-index: 1;
   background: linear-gradient(to top, var(--bg), transparent); }
@@ -160,7 +180,11 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 <div class="top">
   <div class="logo" id="logo"></div>
   <h1>Магазин<small id="hello"></small></h1>
-  <button class="bal" id="topup"><span id="usdt">0</span><i>+</i></button>
+</div>
+
+<div class="wallet">
+  <div class="w"><small>Баланс</small><b><span id="usdt">0</span><em id="cur">USDT</em></b></div>
+  <button id="topup">Пополнить</button>
 </div>
 
 <div class="seg" id="seg"></div>
@@ -319,7 +343,7 @@ function totalMicro() { return Math.round(state.product.usdt * 1e6) * state.qty;
 function renderBalance() {
   const u = state.data.user;
   $("hello").textContent = u.nick ? "Привет, " + u.nick : "";
-  $("usdt").textContent = fmtUsdt(u.usdt) + " " + state.data.crypto;
+  $("usdt").textContent = fmtUsdt(u.usdt); $("cur").textContent = state.data.crypto;
 }
 
 function filterCard(node, ic, label, value, active) {
