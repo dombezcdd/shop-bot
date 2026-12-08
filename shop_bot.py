@@ -2221,6 +2221,14 @@ def web_shop(user_id: int) -> dict:
     }
 
 
+def page_version() -> str:
+    try:
+        with open(os.path.join(WEBAPP_DIR, "index.html"), "rb") as f:
+            return hashlib.md5(f.read()).hexdigest()[:8]
+    except OSError:
+        return "нет файла"
+
+
 async def web_index(request):
     return web.FileResponse(os.path.join(WEBAPP_DIR, "index.html"),
                             headers={"Cache-Control": "no-cache"})
@@ -2373,7 +2381,7 @@ async def start_web(bot: Bot):
     app = web.Application()
     app["bot"] = bot
     app.router.add_get("/", web_index)
-    app.router.add_get("/health", lambda request: web.Response(text="ok"))
+    app.router.add_get("/health", lambda request: web.Response(text="ok " + page_version()))
     app.router.add_get("/api/shop", web_api_shop)
     app.router.add_get("/media/{which}/{id}", web_api_media)
     app.router.add_post("/api/buy", web_api_buy)
@@ -2381,7 +2389,7 @@ async def start_web(bot: Bot):
     runner = web.AppRunner(app)
     await runner.setup()
     await web.TCPSite(runner, "0.0.0.0", WEB_PORT).start()
-    log.info("Мини-апп: %s (порт %s)", WEBAPP_URL, WEB_PORT)
+    log.info("Мини-апп: %s (порт %s), версия страницы %s", WEBAPP_URL, WEB_PORT, page_version())
     return runner
 
 
